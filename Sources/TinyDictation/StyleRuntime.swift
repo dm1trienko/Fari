@@ -7,6 +7,11 @@ enum StyleRuntime {
     static var isSupported: Bool { StyleAssets.runtime != nil }
     static var downloadSize: Int64? { StyleAssets.runtime.map { StyleAssets.modelBytes + $0.bytes } }
     static var isInstalled: Bool { StyleAssets()?.isInstalled == true }
+    static var installedWeights: URL? {
+        guard let assets = StyleAssets(), assets.isInstalled else { return nil }
+        return assets.weights
+    }
+
 
     static func install(progress: @escaping @Sendable (Double) -> Void) async throws {
         try await StyleRuntimeState.shared.install(progress: progress)

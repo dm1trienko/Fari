@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# Build a publicly readable image inside a private staging directory.
+umask 022
 
 project=$(cd "$(dirname "$0")/.." && pwd)
 cd "$project"
@@ -118,7 +120,7 @@ fi
 printf '%s|%s\n' "$APP_DISPLAY_NAME" "$APP_ARTIFACT_NAME" > "$source/scripts/release-brand.conf"
 /usr/bin/find "$source" -type f -name .DS_Store -delete
 /usr/bin/ditto -c -k --norsrc --keepParent "$source" "$materials/$APP_ARTIFACT_NAME-source.zip"
-/usr/bin/ditto "$app" "$image/$APP_BUNDLE_NAME"
+/usr/bin/ditto --noacl "$app" "$image/$APP_BUNDLE_NAME"
 ln -s /Applications "$image/Applications"
 architecture='чипом Apple'
 if [[ ${1:-} == --universal ]]; then
@@ -144,6 +146,7 @@ mounted=true
 /usr/bin/hdiutil detach -quiet "$mount_dir"
 mounted=false
 /usr/bin/hdiutil convert -quiet "$writable" -format UDZO -imagekey zlib-level=9 -o "$staging/$file"
+/bin/chmod 0644 "$staging/$file"
 if [[ -n ${FARI_PROJECT_SIGN_IDENTITY:-} ]]; then
     source scripts/project-signing.sh
     configure_fari_project_signing

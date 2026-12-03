@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -177,10 +178,11 @@ private struct StyleSettingsView: View {
     }
 
     private var modelDetail: String {
-        if settings.installed { return "Модель на этом Mac" }
+        if settings.installed { return "Установлена · работает офлайн" }
+        if settings.downloadProgress != nil { return settings.cancelling ? "Останавливаем загрузку…" : "Скачивается на этот Mac…" }
         if !StyleRuntime.isSupported { return "Недоступна на этом Mac" }
         if let size = StyleRuntime.downloadSize {
-            return "Загрузка · " + ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+            return "Для скачивания · " + ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
         }
         return "Локальная модель редактора"
     }
@@ -199,6 +201,14 @@ private struct StyleSettingsView: View {
                     Button(settings.cancelling ? "Отмена…" : "Отменить", action: settings.cancelDownload)
                         .dictationButton().disabled(settings.cancelling)
                 } else if settings.installed {
+                    Button {
+                        if let file = StyleRuntime.installedWeights {
+                            NSWorkspace.shared.activateFileViewerSelecting([file])
+                        }
+                    } label: { Image(systemName: "folder") }
+                    .dictationButton().disabled(settings.removing)
+                    .help("Показать файл модели в Finder")
+                    .accessibilityLabel("Показать файл модели в Finder")
                     Button(settings.removing ? "Удаление…" : "Удалить…") { settings.confirmRemoval = true }
                         .dictationButton().disabled(settings.removing)
                 } else {

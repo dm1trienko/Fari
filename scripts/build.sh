@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# The signer uses a private umask. The staging root stays private via mktemp.
+umask 022
 
 project=$(cd "$(dirname "$0")/.." && pwd)
 cd "$project"
@@ -119,7 +121,7 @@ if [[ -n $local_identity ]]; then
     done
 else
     mkdir "$content/Frameworks"
-    /usr/bin/ditto "$sparkle_distribution/Sparkle.framework" "$content/Frameworks/Sparkle.framework"
+    /usr/bin/ditto --noacl "$sparkle_distribution/Sparkle.framework" "$content/Frameworks/Sparkle.framework"
     if ! /usr/bin/cmp -s "$sparkle_distribution/LICENSE" licenses/Sparkle-LICENSE.txt; then
         printf '%s\n' 'The packaged Sparkle license differs from the verified distribution.' >&2
         exit 1
@@ -213,6 +215,13 @@ else
     /usr/bin/codesign --force --sign "$distribution_identity" --timestamp --options runtime \
         --entitlements Signing.entitlements "$bundle"
 fi
+
+# ditto may preserve owner-only modes. Leave framework symlinks untouched.
+/usr/bin/find -P "$bundle" -type d -exec /bin/chmod 0755 {} +
+/usr/bin/find -P "$bundle" -type f \( -perm -0100 -o -perm -0010 -o -perm -0001 -o -name '*.dylib' \) \
+    -exec /bin/chmod 0755 {} +
+/usr/bin/find -P "$bundle" -type f ! -perm -0100 -exec /bin/chmod 0644 {} +
+
 for binary in "${helpers[@]}"; do
     /usr/bin/codesign --verify --strict --all-architectures "$content/Helpers/$binary"
 done
