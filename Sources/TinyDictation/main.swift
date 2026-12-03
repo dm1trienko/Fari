@@ -26,6 +26,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private let historyQueue = DispatchQueue(label: "fari.history", qos: .utility)
     private lazy var liveRecovery = LiveTranscriptRecovery(history: .shared, queue: historyQueue)
     private lazy var files = StudioFilesController(state: studio)
+    private let previewOnly = CommandLine.arguments.contains("--preview")
     private var didLaunch = false
     private var pendingFiles: [URL] = []
     private var audioTestID: UUID?
@@ -72,6 +73,10 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var waitingAfterSourceLoss: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if previewOnly {
+            preview()
+            return
+        }
         guard let resources = Bundle.main.resourceURL else { return }
         let showStudioAtStartup = LaunchAtLogin.shouldShowStudio(
             event: NSAppleEventManager.shared().currentAppleEvent,
@@ -99,9 +104,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         studio.placement = AppPlacement(rawValue: defaults.string(forKey: "placement") ?? "") ?? .both
         paused = defaults.bool(forKey: "hotKeyPaused")
         studio.hotKeyPaused = paused
-        if !CommandLine.arguments.contains("--preview") {
-            studio.updates = ApplicationUpdates(studio: studio)
-        }
+        studio.updates = ApplicationUpdates(studio: studio)
         configureStudio()
         shell.onMenuNeeded = { [weak self] in self?.makeMenu() ?? NSMenu() }
         shell.onStatusIcon = { [weak self] in
@@ -152,22 +155,19 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                                                                name: event, object: nil)
         }
 
-        if CommandLine.arguments.contains("--preview") {
-            preview()
-        } else {
-            liveRecovery.restoreAtLaunch()
-            files.restore()
-            if !pendingFiles.isEmpty {
-                let urls = pendingFiles
-                pendingFiles.removeAll()
-                openFiles(urls)
-            } else if showStudioAtStartup {
-                openStudio()
-            }
+        liveRecovery.restoreAtLaunch()
+        files.restore()
+        if !pendingFiles.isEmpty {
+            let urls = pendingFiles
+            pendingFiles.removeAll()
+            openFiles(urls)
+        } else if showStudioAtStartup {
+            openStudio()
         }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if previewOnly { return .terminateNow }
         permissionTimer?.invalidate()
         stopAudioTest()
         hotKey.stop()
@@ -265,6 +265,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard !previewOnly else { return nil }
         let menu = NSMenu()
         menu.addItem(action("Добавить файлы…", #selector(chooseFile)))
         menu.addItem(action("История", #selector(openHistory)))
