@@ -7,7 +7,7 @@ GitHub хранит DMG и appcast. Fari читает [appcast последне�
 ## GitHub Actions
 
 1. В репозитории `dm1trienko/Fari` создай секрет Actions `SPARKLE_PRIVATE_KEY`. Нужен экспорт 32-байтового ключа Sparkle в base64 командой `generate_keys --account Fari -x ПУТЬ`. Его открытый ключ должен совпадать с `SUPublicEDKey` в `Info.plist`. Храни резервную копию отдельно от репозитория и удали временный файл после импорта.
-2. Открой **Actions → Prepare Fari release → Run workflow** на основной ветке. Тег можно оставить пустым. Тогда workflow возьмет версию из `Info.plist`.
+2. Открой **Actions → Prepare Fari release → Run workflow** на основной ветке. Тег можно оставить пустым. Тогда workflow возьмет версию из `Info.plist`. В поле `notes` можно кратко написать, что нового.
 3. Проверь черновик в **Releases**. В нем должны быть Universal DMG и `appcast.xml`. После проверки опубликуй черновик как **Latest** на GitHub.
 
 Workflow готовит сборку с локальной подписью macOS ad hoc и подписью Sparkle EdDSA. Приложение с этой схемой обновления проверяет подписи канала и DMG. Нотаризация Apple к этому пути не подключена. Сделать черновик можно без заранее созданного тега. GitHub привяжет его к точному коммиту запуска.

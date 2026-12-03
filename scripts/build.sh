@@ -58,7 +58,7 @@ compile_app() {
     /usr/bin/swiftc -O -whole-module-optimization -swift-version 5 \
         -target "$target-apple-macosx14.0" -module-name TinyDictation \
         ${entry_flags[@]+"${entry_flags[@]}"} \
-        -I Sources/CTinyASR -L "$library_dir" -ltinyasr -framework Security \
+        -I Sources/CTinyASR -L "$library_dir" -ltinyasr -framework Security -Xlinker -S \
         ${sparkle_flags[@]+"${sparkle_flags[@]}"} \
         Sources/TinyDictation/*.swift -o "$output"
 }

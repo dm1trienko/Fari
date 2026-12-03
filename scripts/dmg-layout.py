@@ -79,7 +79,7 @@ def write_layout(root, brand):
         database["."]["vSrn"] = ("long", 1)
         database["."]["icvl"] = ("type", b"icnv")
         database["."]["bwsp"] = {
-            "WindowBounds": "{{125, 125}, {660, 414}}", "ShowToolbar": False, "ShowStatusBar": False,
+            "WindowBounds": "{{125, 125}, {660, 440}}", "ShowToolbar": False, "ShowStatusBar": False,
             "ShowPathbar": False, "ShowSidebar": False, "ContainerShowSidebar": False,
             "PreviewPaneVisibility": False, "ShowTabView": False, "SidebarWidth": 0,
         }
@@ -90,7 +90,7 @@ def write_layout(root, brand):
             "textSize": 13.0, "iconSize": 90.0, "gridOffsetX": 0.0, "gridOffsetY": 0.0,
             "gridSpacing": 100.0, "scrollPositionX": 0.0, "scrollPositionY": 0.0,
         }
-        for name, point in [(brand + ".app", (165, 174)), ("Applications", (495, 174)), ("Материалы", (559, 317))]:
+        for name, point in [(brand + ".app", (165, 174)), ("Applications", (495, 174)), ("Материалы", (559, 298))]:
             database[name]["Iloc"] = point
 
 

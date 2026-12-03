@@ -7,6 +7,10 @@ on:
         description: Release tag, or leave empty to use v plus the version in Info.plist
         required: false
         type: string
+      notes:
+        description: What is new in this release
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -37,6 +41,7 @@ jobs:
         id: prepare
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
+          RELEASE_NOTES: ${{ inputs.notes }}
           TINYDICTATION_OUTPUT_DIR: ${{ runner.temp }}/fari-build
           FARI_RELEASE_OUTPUT_DIR: ${{ runner.temp }}/fari-release
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
@@ -45,6 +50,11 @@ jobs:
           test -n "$SPARKLE_PRIVATE_KEY" || { echo "Configure the SPARKLE_PRIVATE_KEY repository secret."; exit 1; }
           args=(prepare)
           if [[ -n $REQUESTED_TAG ]]; then args+=("$REQUESTED_TAG"); fi
+          if [[ -n $RELEASE_NOTES ]]; then
+            notes="$RUNNER_TEMP/fari-release-notes.md"
+            printf '%s\n' "$RELEASE_NOTES" > "$notes"
+            args+=(--notes "$notes")
+          fi
           prepared=$(scripts/release.sh "${args[@]}" --ad-hoc)
           printf 'directory=%s\n' "$prepared" >> "$GITHUB_OUTPUT"
 

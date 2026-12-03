@@ -1,5 +1,5 @@
 #!/bin/bash
-set +x
+set +x +a
 set -euo pipefail
 
 project=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,6 +11,7 @@ format="$project/scripts/release-feed.py"
 python=/usr/bin/python3
 plistbuddy=/usr/libexec/PlistBuddy
 sparkle_account=Fari
+unset signing_seed
 signing_seed=${SPARKLE_PRIVATE_KEY:-}
 unset SPARKLE_PRIVATE_KEY
 
@@ -38,7 +39,10 @@ HELP
 staging=""
 mounting=""
 cleanup() {
-    if [[ -n $mounting ]]; then /usr/bin/hdiutil detach -quiet "$mounting" || true; fi
+    if [[ -n $mounting ]] && ! /usr/bin/hdiutil detach -quiet "$mounting"; then
+        printf 'The temporary release image is still mounted at %s.\n' "$mounting" >&2
+        return
+    fi
     if [[ -n $staging ]]; then /bin/rm -rf -- "$staging"; fi
 }
 trap cleanup EXIT
@@ -145,7 +149,7 @@ prepare() {
     fi
     [[ -f $supplied ]] || fail "Could not find release DMG $supplied."
 
-    local archive="$assets/$image" app="$mount/$APP_BUNDLE_NAME" info executable
+    local archive="$assets/$image" app="$mount/$APP_BUNDLE_NAME" info executable architectures
     /bin/cp "$supplied" "$archive"
     /usr/bin/hdiutil verify -quiet "$archive"
     if [[ $signing == developer-id ]]; then verify_developer_id "$archive"; fi
@@ -156,7 +160,8 @@ prepare() {
     /usr/bin/codesign --verify --strict --deep --all-architectures "$app"
     if [[ $signing == developer-id ]]; then verify_developer_id "$app"; fi
     executable=$("$plistbuddy" -c 'Print CFBundleExecutable' "$info")
-    /usr/bin/lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64 \
+    architectures=$(/usr/bin/lipo -archs "$app/Contents/MacOS/$executable")
+    [[ " $architectures " == *" arm64 "* && " $architectures " == *" x86_64 "* ]] \
         || fail "Fari.app must contain both Apple Silicon and Intel slices."
     "$python" "$format" metadata "$info" "$project/Info.plist" "$tag" "$image" "$source_commit" "$signing" > "$assets/release.json"
     local public_key

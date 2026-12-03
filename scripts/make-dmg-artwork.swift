@@ -6,7 +6,9 @@ import UniformTypeIdentifiers
 // The coordinates below are Finder points, measured from the top left of icon view.
 let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let brand = CommandLine.arguments[2]
-let width: CGFloat = 660, height: CGFloat = 382
+// Finder keeps icon positions fixed on resize. The canvas extends beyond the initial
+// 660 × 408 point view, including on an ultrawide display or a zoomed Finder window.
+let width: CGFloat = 2560, height: CGFloat = 1600
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 func ink(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: r, green: g, blue: b, alpha: a)
@@ -44,7 +46,22 @@ func background(scale: Int) throws {
                       space:space,bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
     ctx.scaleBy(x:CGFloat(scale),y:CGFloat(scale))
     let screen = CGRect(origin:.zero,size:CGSize(width:width,height:height))
-    gradient(ctx,screen,ink(0.083,0.12,0.13),ink(0.074,0.086,0.108))
+    ctx.setFillColor(ink(0.074,0.088,0.104));ctx.fill(screen)
+    glow(ctx,point(236,161),830,ink(0.18,0.25,0.235,0.48))
+    // Faint audio contours continue naturally when Finder's window is expanded.
+    for band in 0..<18 {
+        let path = CGMutablePath()
+        for i in 0...124 {
+            let x = 660 + CGFloat(i)*9
+            let t = (x-660)/850
+            let taper = pow(max(0,sin(.pi*min(1,t))),1.3)
+            let y = 201+CGFloat(band-9)*(3.0+1.4*taper) +
+                taper*(43*sin(t*7+CGFloat(band)*0.10)+19*cos(t*12))
+            let p = point(x,y)
+            if i==0 { path.move(to:p) } else { path.addLine(to:p) }
+        }
+        ctx.addPath(path);ctx.setStrokeColor(ink(0.53,0.74,0.69,0.055));ctx.setLineWidth(0.7);ctx.strokePath()
+    }
     glow(ctx,point(590,68),270,ink(0.29,0.53,0.48,0.25))
     // Fari's dotted voice wave, fading into the upper-right of the canvas.
     for i in 0..<62 {
@@ -80,14 +97,17 @@ func background(scale: Int) throws {
     ctx.addPath(arrow);ctx.setLineWidth(3.5);ctx.setLineJoin(.round);ctx.setLineCap(.round)
     ctx.setStrokeColor(ink(0.70,0.87,0.81));ctx.strokePath()
     // Neutral nameplates keep Finder's own black or white filename labels legible in either appearance.
-    for x:CGFloat in [165,495] {
-        let badge=CGPath(roundedRect:rect(x-60,222,120,23),cornerWidth:10,cornerHeight:10,transform:nil)
-        ctx.addPath(badge);ctx.setFillColor(ink(0.455,0.47,0.465));ctx.fillPath()
+    for badge in [rect(105,222,120,23), rect(435,222,120,23), rect(506,345,106,23)] {
+        let path = CGPath(roundedRect:badge,cornerWidth:10,cornerHeight:10,transform:nil)
+        ctx.saveGState();ctx.addPath(path);ctx.clip()
+        gradient(ctx,badge,ink(0.462,0.464,0.461),ink(0.458,0.462,0.458))
+        ctx.restoreGState()
+        ctx.addPath(path);ctx.setStrokeColor(ink(0.86,0.94,0.89,0.24));ctx.setLineWidth(0.65);ctx.strokePath()
     }
     ctx.setStrokeColor(ink(0.62,0.74,0.70,0.22));ctx.setLineWidth(0.65)
     ctx.move(to:point(42,294));ctx.addLine(to:point(618,294));ctx.strokePath()
     text(ctx,"Начало работы",x:42,baseline:330,size:16,weight:.semibold,color:ink(0.88,0.92,0.90),maxWidth:360)
-    text(ctx,"Инструкция, исходный код и лицензии — в папке справа.",x:42,baseline:352,size:12,weight:.regular,
+    text(ctx,"Инструкция, исходный код и лицензии лежат в папке справа.",x:42,baseline:352,size:12,weight:.regular,
          color:ink(0.67,0.73,0.72),maxWidth:455)
     let destination=output.appendingPathComponent(scale==1 ? "background.png" : "background@2x.png")
     let writer=CGImageDestinationCreateWithURL(destination as CFURL,UTType.png.identifier as CFString,1,nil)!

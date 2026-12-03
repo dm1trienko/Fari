@@ -51,6 +51,26 @@ verify_universal() {
     fi
 }
 
+# Match the cached release tools and framework executables to the verified archive.
+/usr/bin/python3 - "$archive" "$distribution" <<'PY'
+from pathlib import Path
+import sys
+import tarfile
+
+archive, destination = sys.argv[1:]
+root = Path(destination)
+with tarfile.open(archive, "r|xz") as source:
+    for member in source:
+        path = member.name.removeprefix("./")
+        if not member.isfile() or not member.mode & 0o111:
+            continue
+        if not path.startswith(("bin/", "Sparkle.framework/")):
+            continue
+        archived = source.extractfile(member)
+        if archived is None or archived.read() != (root / path).read_bytes():
+            raise SystemExit(f"Sparkle artifact differs from the verified release: {path}")
+PY
+
 verify_universal "$framework/Versions/B/Sparkle"
 for tool in generate_keys sign_update generate_appcast BinaryDelta; do
     verify_universal "$distribution/bin/$tool"
