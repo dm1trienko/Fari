@@ -80,7 +80,7 @@ verify_project_certificate() {
     local args=()
     if [[ -n $architecture ]]; then args=(--arch "$architecture"); fi
     /bin/rm -f -- "$prefix"0
-    /usr/bin/codesign --display "${args[@]}" --extract-certificates="$prefix" "$target" >/dev/null 2>&1 \
+    /usr/bin/codesign --display ${args[@]+"${args[@]}"} --extract-certificates="$prefix" "$target" >/dev/null 2>&1 \
         || fail "Could not read the signing certificate for $target."
     [[ -f ${prefix}0 ]] || fail "Missing Fari signing certificate for $target."
     der=$(/usr/bin/shasum -a 256 "${prefix}0")
@@ -96,7 +96,7 @@ verify_project_requirement() {
     expected="designated => identifier \"$identifier\" and certificate leaf = H\"${digest%% *}\""
     local args=()
     if [[ -n $architecture ]]; then args=(--arch "$architecture"); fi
-    signature=$(/usr/bin/codesign --display "${args[@]}" --requirements - "$target" 2>&1)
+    signature=$(/usr/bin/codesign --display ${args[@]+"${args[@]}"} --requirements - "$target" 2>&1)
     if ! /usr/bin/grep -Fxq "$expected" <<< "$signature"; then
         fail "The designated requirement for $target does not pin the Fari identity."
     fi

@@ -55,3 +55,5 @@ scripts/release.sh draft dist/release-v0.7.2
 FARI_RELEASE_OUTPUT_DIR=dist/preview scripts/release.sh prepare v0.7.1 --ad-hoc --build
 scripts/release.sh draft dist/preview/release-v0.7.1 --preview
 ```
+
+На новом Mac восстанови тот же сертификат из зашифрованной резервной копии командой `scripts/prepare-project-signer.py restore /путь/к/Fari.recovery.p12`. Введи пароль резервной копии по запросу. Скрипт проверит сертификат по опубликованному отпечатку до сохранения в Связку ключей.

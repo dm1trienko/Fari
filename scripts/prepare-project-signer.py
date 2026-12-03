@@ -4,6 +4,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+import getpass
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import warnings
 
 
 SECURITY = "/usr/bin/security"
@@ -109,18 +111,17 @@ class Signer:
         self.recovery = self.directory / "Fari.recovery.p12"
 
     def create(self):
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-        created_item = False
-        keychain_password = secrets.token_urlsafe(36)
-        try:
-            with tempfile.TemporaryDirectory(dir=self.directory) as staging:
-                staging = Path(staging)
-                wrapper = secrets.token_urlsafe(36)
-                wrapper_input = (wrapper + "\n").encode()
-                configuration = staging / "signer.cnf"
-                key = staging / "key.pem"
-                p12 = staging / "identity.p12"
-                configuration.write_text(f"""[req]
+        if self.directory.exists():
+            raise SignerError("A signing directory already exists. Keep the existing identity.")
+        with tempfile.TemporaryDirectory() as staging:
+            staging = Path(staging)
+            wrapper = secrets.token_urlsafe(36)
+            wrapper_input = (wrapper + "\n").encode()
+            configuration = staging / "signer.cnf"
+            key = staging / "key.pem"
+            p12 = staging / "identity.p12"
+            certificate = staging / "certificate.pem"
+            configuration.write_text(f"""[req]
 prompt = no
 distinguished_name = subject
 x509_extensions = purpose
@@ -131,32 +132,59 @@ basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
 extendedKeyUsage = codeSigning
 """, encoding="ascii")
-                quiet_run([OPENSSL, "req", "-new", "-x509", "-sha256", "-days", "3650",
-                           "-newkey", "rsa:3072", "-config", configuration, "-keyout", key,
-                           "-passout", "stdin", "-out", self.certificate],
-                          "Could not generate the Fari signing certificate.", wrapper_input)
-                quiet_run([OPENSSL, "pkcs12", "-export", "-inkey", key, "-in", self.certificate,
-                           "-name", CERT_NAME, "-out", p12, "-passin", "stdin", "-passout", "stdin",
-                           "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES"],
-                          "Could not wrap the new identity for Keychain import.", wrapper_input * 2)
-                keychain_command("create-keychain", "-p", keychain_password, self.keychain)
-                keychain_command("unlock-keychain", "-p", keychain_password, self.keychain)
-                keychain_command("set-keychain-settings", "-lut", "3600", self.keychain)
-                keychain_command("import", p12, "-k", self.keychain, "-f", "pkcs12", "-P", wrapper,
-                                 "-T", "/usr/bin/codesign", "-T", SECURITY)
-                keychain_command("set-key-partition-list", "-S", "apple-tool:", "-s", "-k", keychain_password,
-                                 self.keychain)
-                self.identity()
-                keychain_command("lock-keychain", self.keychain)
-                detach_from_search_list(self.keychain)
-                self.passwords.store(KEYCHAIN_PASSWORD, keychain_password)
-                created_item = True
+            quiet_run([OPENSSL, "req", "-new", "-x509", "-sha256", "-days", "3650",
+                       "-newkey", "rsa:3072", "-config", configuration, "-keyout", key,
+                       "-passout", "stdin", "-out", certificate],
+                      "Could not generate the Fari signing certificate.", wrapper_input)
+            quiet_run([OPENSSL, "pkcs12", "-export", "-inkey", key, "-in", certificate,
+                       "-name", CERT_NAME, "-out", p12, "-passin", "stdin", "-passout", "stdin",
+                       "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES"],
+                      "Could not wrap the new identity for Keychain import.", wrapper_input * 2)
+            self.install(p12, wrapper, one_certificate(certificate.read_bytes()))
+
+    def restore(self, archive, password):
+        with tempfile.TemporaryDirectory() as staging:
+            p12 = Path(staging) / "identity.p12"
+            write_exclusive(p12, archive.read_bytes())
+            certificate = self.archive_certificate(p12, password)
+            fingerprint = hashlib.sha256(certificate).hexdigest().upper()
+            if PIN.read_text(encoding="ascii").strip() != fingerprint:
+                raise SignerError("The recovery archive does not match the public Fari certificate pin.")
+            self.install(p12, password, certificate, recovering=True)
+
+    def install(self, p12, password, certificate, recovering=False):
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        created_items = []
+        keychain_password = secrets.token_urlsafe(36)
+        try:
+            write_exclusive(self.certificate, ssl.DER_cert_to_PEM_cert(certificate).encode("ascii"))
+            keychain_command("create-keychain", "-p", keychain_password, self.keychain)
+            keychain_command("unlock-keychain", "-p", keychain_password, self.keychain)
+            keychain_command("set-keychain-settings", "-lut", "3600", self.keychain)
+            keychain_command("import", p12, "-k", self.keychain, "-f", "pkcs12", "-P", password,
+                             "-T", "/usr/bin/codesign", "-T", SECURITY)
+            keychain_command("set-key-partition-list", "-S", "apple-tool:", "-s", "-k", keychain_password,
+                             self.keychain)
+            identity, _ = self.identity()
+            identities = quiet_run([SECURITY, "find-identity", self.keychain],
+                                   "Could not verify the imported Fari private signing identity.")
+            if identity.encode() not in identities.upper():
+                raise SignerError("The imported certificate has no matching private key.")
+            keychain_command("lock-keychain", self.keychain)
+            detach_from_search_list(self.keychain)
+            self.passwords.store(KEYCHAIN_PASSWORD, keychain_password)
+            created_items.append(KEYCHAIN_PASSWORD)
+            if recovering:
+                write_exclusive(self.recovery, p12.read_bytes())
+                self.passwords.store(RECOVERY_PASSWORD, password)
+                created_items.append(RECOVERY_PASSWORD)
         except BaseException:
             if self.keychain.is_file():
                 keychain_command("delete-keychain", self.keychain)
-            if created_item:
-                self.passwords.remove(KEYCHAIN_PASSWORD)
+            for service in created_items:
+                self.passwords.remove(service)
             self.certificate.unlink(missing_ok=True)
+            self.recovery.unlink(missing_ok=True)
             self.directory.rmdir()
             raise
 
@@ -211,11 +239,14 @@ extendedKeyUsage = codeSigning
         return self.recovery.read_bytes(), password
 
     def check_archive(self, archive, password, certificate):
+        if self.archive_certificate(archive, password) != certificate:
+            raise SignerError("The recovery archive contains the wrong certificate.")
+
+    def archive_certificate(self, archive, password):
         exported = quiet_run([OPENSSL, "pkcs12", "-in", archive, "-nokeys", "-passin", "stdin"],
                              "The recovery archive failed its password or integrity check.",
                              (password + "\n").encode())
-        if one_certificate(exported) != certificate:
-            raise SignerError("The recovery archive contains the wrong certificate.")
+        return one_certificate(exported)
 
     def status(self):
         sha1, sha256 = self.identity()
@@ -264,6 +295,8 @@ def main(argv=None):
     commands.add_parser("status", help="Print only the public signing identifiers and expiration.")
     commands.add_parser("pin", help="Record the SHA-256 public certificate pin in the repository.")
     commands.add_parser("backup", help="Make or verify an encrypted recovery archive in the private directory.")
+    restore = commands.add_parser("restore", help="Restore the pinned signer from an encrypted recovery archive.")
+    restore.add_argument("archive", type=Path)
     commands.add_parser("configure-github", help="Set the two Fari project signing secrets on GitHub.")
     run = commands.add_parser("run", help="Run a local build command with the dedicated signer unlocked.")
     run.add_argument("command", nargs=argparse.REMAINDER)
@@ -281,6 +314,15 @@ def main(argv=None):
         signer.recovery_archive()
         print(f"Encrypted backup: {signer.recovery}")
         print(f"Its password is in the login keychain item {RECOVERY_PASSWORD}.")
+    elif options.action == "restore":
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                password = getpass.getpass("Fari recovery archive password: ")
+            except (getpass.GetPassWarning, EOFError):
+                raise SignerError("Run restore in an interactive terminal to enter the password privately.") from None
+        signer.restore(options.archive.expanduser(), password)
+        signer.status()
     elif options.action == "configure-github":
         signer.configure_github()
     elif options.action == "pin":
