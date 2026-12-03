@@ -155,6 +155,8 @@ private enum StudioColor {
 struct StudioView: View {
     @ObservedObject var state: StudioState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -169,7 +171,7 @@ struct StudioView: View {
                     studioContent { TranscriptHistoryView() }
                         .frame(maxHeight: .infinity, alignment: .top)
                 case .settings:
-                    studioScroll { settingsPage }
+                    settingsPage(in: viewport.size)
                 }
             }
         }
@@ -181,11 +183,6 @@ struct StudioView: View {
             isTargeted: Binding(get: { state.dropping }, set: { state.dropping = $0 }),
             perform: acceptDrop
         )
-    }
-
-    private func studioScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ScrollView { studioContent(content: content) }
-            .scrollBounceBehavior(.basedOnSize)
     }
 
     private func studioContent<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -218,132 +215,160 @@ struct StudioView: View {
         .frame(height: StudioTabSelector.height)
     }
 
-    private var settingsPage: some View {
-        VStack(alignment: .leading, spacing: 19) {
-            HStack(spacing: 20) {
+    private func settingsPage(in size: CGSize) -> some View {
+        let compact = size.width < 760 || size.height < 500
+        let sideBySide = size.width >= 680 && !textSize.isAccessibilitySize
+        let columns = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: compact ? 9 : 13) {
                 Text("Настройки")
-                    .font(.system(size: 36, weight: .semibold))
-                    .tracking(-1.3)
+                    .font(.system(size: 32, weight: .semibold))
+                    .tracking(-1.1)
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                settingRow("Значок приложения") { placementPicker }
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 16) {
-                    sectionHeader("Диктовка", symbol: "keyboard")
-                    recognitionModelSettings
-                    Divider().overlay(StudioColor.line)
-                    VStack(alignment: .leading, spacing: 8) {
-                        settingRow("Горячая клавиша") {
-                            Button(action: state.onRecordShortcut) {
-                                Text(state.recordingShortcut ? "Нажмите…" : state.shortcutLabel)
-                            }
-                            .dictationButton()
-                            Button(action: state.onResetShortcut) {
-                                Image(systemName: "arrow.counterclockwise")
-                            }
-                            .dictationButton()
-                            .help("Вернуть правый ⌥")
-                            .accessibilityLabel("Вернуть стандартное сочетание клавиш")
-                        }
-                        settingRow("Режим") {
-                            ActivationModeControl(mode: state.activationMode, choose: state.onChangeActivationMode)
-                                .disabled(state.recordingShortcut)
-                        }
-                        if let error = state.shortcutError {
-                            warning(error)
-                        } else if state.recordingShortcut {
-                            Text("Esc отменяет запись сочетания.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(StudioColor.secondary)
-                        }
+                columns {
+                    dictationSettings(compact: compact)
+                    VStack(spacing: compact ? 10 : 12) {
+                        audioSettings(compact: compact)
+                        applicationSettings(compact: compact)
                     }
-                    Divider().overlay(StudioColor.line)
-                    Toggle(isOn: Binding(get: { !state.hotKeyPaused }, set: { enabled in
-                        if enabled == state.hotKeyPaused { state.onTogglePause() }
-                    })) {
-                        Text("Диктовка по горячей клавише")
-                            .font(.system(size: 13))
-                    }
-                    .toggleStyle(DictationGlassToggleStyle())
-                    if !state.permissionsReady {
-                        Button(action: state.onPermissions) {
-                            Label("Включить диктовку…", systemImage: "mic.badge.plus")
-                        }
-                        .dictationButton()
-                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(19)
-                .studioSurface(radius: 18)
-                VStack(alignment: .leading, spacing: 16) {
-                    sectionHeader("Источник звука", symbol: "waveform")
-                    HStack(spacing: 7) {
-                        AudioSourcePicker(state: state)
-                            .frame(maxWidth: .infinity)
-                        Button {
-                            state.onRefreshMicrophones()
-                            state.onRefreshAudioApplications()
-                            state.refreshSystemAudioOutput()
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .dictationButton()
-                        .help("Обновить источники звука")
-                        .accessibilityLabel("Обновить источники звука")
+            }
+            .frame(maxWidth: 850, alignment: .leading)
+            .padding(.horizontal, size.width < 760 ? 16 : 28)
+            .padding(.top, compact ? 6 : 9)
+            .padding(.bottom, compact ? 12 : 16)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func dictationSettings(compact: Bool) -> some View {
+        settingsCard("Диктовка", symbol: "keyboard", compact: compact) {
+            recognitionModelSettings
+            Divider().overlay(StudioColor.line)
+            VStack(alignment: .leading, spacing: 8) {
+                settingRow("Горячая клавиша") {
+                    Button(action: state.onRecordShortcut) {
+                        Text(state.recordingShortcut ? "Нажмите…" : state.shortcutLabel)
                     }
-                    if case .microphone = state.audioSource {
-                        MicrophoneGainControl(gain: state.microphoneGain, onChange: state.onChangeGain)
-                    } else if case .system = state.audioSource {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(SystemAudioOutputDevice.playbackDescription)
-                            if let name = state.systemAudioOutputName { Text("Вывод macOS · " + name) }
-                        }
-                        .font(.callout)
+                    .dictationButton()
+                    Button(action: state.onResetShortcut) {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .dictationButton()
+                    .help("Вернуть правый ⌥")
+                    .accessibilityLabel("Вернуть стандартное сочетание клавиш")
+                }
+                settingRow("Режим") {
+                    ActivationModeControl(mode: state.activationMode, choose: state.onChangeActivationMode)
+                        .disabled(state.recordingShortcut)
+                }
+                if let error = state.shortcutError {
+                    warning(error)
+                } else if state.recordingShortcut {
+                    Text("Esc отменяет запись сочетания.")
+                        .font(.system(size: 12))
                         .foregroundStyle(StudioColor.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    } else if case .applications(let ids) = state.audioSource {
-                        AudioApplicationSourceList(state: state)
-                        if ids.count == 1, let id = ids.first {
-                            Text(id)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(StudioColor.secondary)
-                                .textSelection(.enabled)
-                                .accessibilityLabel("Идентификатор приложения " + id)
-                        }
-                    }
-                    HStack(spacing: 10) {
-                        inputMeter
-                        Button(action: state.onToggleAudioTest) {
-                            Label(state.testingAudio ? "Остановить" : "Проверить звук",
-                                  systemImage: state.testingAudio ? "stop.fill" : "waveform")
-                        }
-                        .dictationButton()
-                        .fixedSize()
-                        .disabled(!state.testingAudio && (state.audioSourceChanging || state.dictating))
-                        .accessibilityLabel(state.testingAudio ? "Остановить проверку звука" : "Проверить звук")
-                    }
-                    if let status = state.audioTestStatus {
-                        Text(status)
-                            .font(.callout)
-                            .foregroundStyle(StudioColor.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let status = state.audioSelectionStatus { warning(status) }
-                    if let error = state.audioTestError, error != state.audioSelectionStatus { warning(error) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(19)
-                .studioSurface(radius: 18)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                LaunchAtLoginControls()
-                if let updates = state.updates {
-                    UpdatePreferencesRow(updates: updates)
+            Divider().overlay(StudioColor.line)
+            Toggle(isOn: Binding(get: { !state.hotKeyPaused }, set: { enabled in
+                if enabled == state.hotKeyPaused { state.onTogglePause() }
+            })) {
+                Text("Диктовка по горячей клавише")
+                    .font(.system(size: 13))
+            }
+            .toggleStyle(DictationGlassToggleStyle())
+            if !state.permissionsReady {
+                Button(action: state.onPermissions) {
+                    Label("Включить диктовку…", systemImage: "mic.badge.plus")
                 }
+                .dictationButton()
             }
         }
+    }
+
+    private func audioSettings(compact: Bool) -> some View {
+        settingsCard("Источник звука", symbol: "waveform", compact: compact) {
+            HStack(spacing: 7) {
+                AudioSourcePicker(state: state)
+                    .frame(maxWidth: .infinity)
+                Button {
+                    state.onRefreshMicrophones()
+                    state.onRefreshAudioApplications()
+                    state.refreshSystemAudioOutput()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .dictationButton()
+                .help("Обновить источники звука")
+                .accessibilityLabel("Обновить источники звука")
+            }
+            if case .microphone = state.audioSource {
+                MicrophoneGainControl(gain: state.microphoneGain, onChange: state.onChangeGain)
+            } else if case .system = state.audioSource {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(SystemAudioOutputDevice.playbackDescription)
+                    if let name = state.systemAudioOutputName { Text("Вывод macOS · " + name) }
+                }
+                .font(.callout)
+                .foregroundStyle(StudioColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if case .applications(let ids) = state.audioSource {
+                AudioApplicationSourceList(state: state)
+                if ids.count == 1, let id = ids.first {
+                    Text(id)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(StudioColor.secondary)
+                        .textSelection(.enabled)
+                        .accessibilityLabel("Идентификатор приложения " + id)
+                }
+            }
+            HStack(spacing: 10) {
+                inputMeter
+                Button(action: state.onToggleAudioTest) {
+                    Label(state.testingAudio ? "Остановить" : "Проверить звук",
+                          systemImage: state.testingAudio ? "stop.fill" : "waveform")
+                }
+                .dictationButton()
+                .fixedSize()
+                .disabled(!state.testingAudio && (state.audioSourceChanging || state.dictating))
+                .accessibilityLabel(state.testingAudio ? "Остановить проверку звука" : "Проверить звук")
+            }
+            if let status = state.audioTestStatus {
+                Text(status)
+                    .font(.callout)
+                    .foregroundStyle(StudioColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let status = state.audioSelectionStatus { warning(status) }
+            if let error = state.audioTestError, error != state.audioSelectionStatus { warning(error) }
+        }
+    }
+
+    private func applicationSettings(compact: Bool) -> some View {
+        settingsCard("Приложение", symbol: "macwindow", compact: compact) {
+            settingRow("Значок") { placementPicker }
+            LaunchAtLoginControls()
+            if let updates = state.updates {
+                Divider().overlay(StudioColor.line)
+                UpdatePreferencesRow(updates: updates)
+            }
+        }
+    }
+
+    private func settingsCard<Content: View>(_ title: String, symbol: String, compact: Bool,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 9 : 12) {
+            sectionHeader(title, symbol: symbol)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(compact ? 12 : 16)
+        .studioSurface(radius: 18)
     }
 
     private var recognitionModelSettings: some View {

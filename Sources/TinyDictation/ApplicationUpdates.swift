@@ -8,18 +8,22 @@ import Sparkle
 /// Created by the GUI delegate only. Local builds keep their own signing identity and permissions.
 @MainActor
 final class ApplicationUpdates: NSObject, ObservableObject, NSMenuItemValidation {
+    enum Status: Equatable {
+        case idle, checking, current, available(String), failed(String, detail: String)
+    }
+
     static let publicBundleID = "local.eremey.fari"
-    private static let releases = URL(string: "https://github.com/dm1trienko/Fari/releases")!
+    private static let releases = URL(string: "https://github.com/dm1trienko/Fari/releases/latest")!
     private static let latestRelease = URL(string: "https://api.github.com/repos/dm1trienko/Fari/releases/latest")!
 
     let version: String
     @Published private(set) var automaticChecks: Bool?
     @Published private(set) var canCheck = true
-    @Published private(set) var availableVersion: String?
+    @Published private(set) var status = Status.idle
     private weak var studio: StudioState?
     private var subscriptions = Set<AnyCancellable>()
     #if canImport(Sparkle)
-    private var controller: SPUStandardUpdaterController?
+    private var updater: SPUUpdater?
     private var resumeInstallation: (() -> Void)?
     #endif
 
@@ -29,12 +33,18 @@ final class ApplicationUpdates: NSObject, ObservableObject, NSMenuItemValidation
         super.init()
         #if canImport(Sparkle)
         guard Bundle.main.bundleIdentifier == Self.publicBundleID else { return }
-        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: self)
-        self.controller = controller
-        controller.startUpdater()
-        controller.updater.publisher(for: \.automaticallyChecksForUpdates)
+        let driver = QuietUpdateUserDriver(hostBundle: .main, delegate: self)
+        let updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: driver, delegate: self)
+        self.updater = updater
+        do { try updater.start() }
+        catch {
+            status = .failed("Не удалось запустить обновления", detail: error.localizedDescription)
+            canCheck = false
+            return
+        }
+        updater.publisher(for: \.automaticallyChecksForUpdates)
             .sink { [weak self] value in self?.automaticChecks = value }.store(in: &subscriptions)
-        controller.updater.publisher(for: \.canCheckForUpdates)
+        updater.publisher(for: \.canCheckForUpdates)
             .sink { [weak self] value in self?.canCheck = value }.store(in: &subscriptions)
 
         Publishers.CombineLatest4(studio.$dictating, studio.$fileBusy, studio.$installingModel, studio.$removingModel)
@@ -47,38 +57,73 @@ final class ApplicationUpdates: NSObject, ObservableObject, NSMenuItemValidation
         #endif
     }
 
-    private var checkTitle: String {
-        availableVersion.map { "Доступна Fari \($0)…" } ?? "Проверить обновления…"
+    var actionTitle: String {
+        switch status {
+        case .available: return Bundle.main.bundleIdentifier == Self.publicBundleID ? "Установить…" : "Открыть выпуск"
+        case .failed: return "Повторить"
+        case .idle, .checking, .current: return "Проверить"
+        }
+    }
+
+    var statusText: String? {
+        switch status {
+        case .idle: return nil
+        case .checking: return "Проверяю обновления…"
+        case .current: return "Обновлений нет"
+        case .available(let version): return "Доступна Fari \(version)"
+        case .failed(let message, _): return message
+        }
+    }
+
+    var statusHelp: String? {
+        if case .failed(_, let detail) = status { return detail }
+        return statusText
+    }
+
+    var menuTitle: String {
+        switch status {
+        case .idle: return "Проверить обновления…"
+        case .checking: return "Проверяю обновления…"
+        case .current: return "Обновлений нет · Проверить снова"
+        case .available(let version): return "Fari \(version) · \(actionTitle)"
+        case .failed: return "Ошибка обновления · Повторить"
+        }
     }
 
     func menuItem() -> NSMenuItem {
-        let item = NSMenuItem(title: checkTitle, action: #selector(check(_:)), keyEquivalent: "")
+        let item = NSMenuItem(title: menuTitle, action: #selector(check(_:)), keyEquivalent: "")
         item.target = self
         return item
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.title = checkTitle
-        return canCheck
+        menuItem.title = menuTitle
+        menuItem.toolTip = statusHelp
+        return canCheck && status != .checking
     }
 
     func setAutomaticChecks(_ value: Bool) {
         #if canImport(Sparkle)
-        controller?.updater.automaticallyChecksForUpdates = value
+        updater?.automaticallyChecksForUpdates = value
         #endif
     }
 
     @objc func check(_ sender: Any?) {
-        guard canCheck else { return }
+        guard canCheck, status != .checking else { return }
         #if canImport(Sparkle)
-        if let controller {
-            controller.checkForUpdates(sender)
+        if let updater {
+            if case .available = status {
+                updater.checkForUpdates()
+            } else {
+                status = .checking
+                if !updater.sessionInProgress { updater.checkForUpdateInformation() }
+            }
             return
         }
         #endif
-        canCheck = false
+        if case .available = status { NSWorkspace.shared.open(Self.releases); return }
+        status = .checking
         Task {
-            defer { canCheck = true }
             var request = URLRequest(url: Self.latestRelease, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 15)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Fari/\(version)", forHTTPHeaderField: "User-Agent")
@@ -90,13 +135,9 @@ final class ApplicationUpdates: NSObject, ObservableObject, NSMenuItemValidation
                 let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
                 let tag = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
                 guard let newer = Self.isNewer(tag, than: version) else { throw URLError(.cannotParseResponse) }
-                if newer {
-                    notify("Доступна Fari \(tag)", "Установлена локальная версия \(version). Описание новой версии доступно на GitHub.", offerReleases: true)
-                } else {
-                    notify("Установлена актуальная версия", "Локальная версия \(version). Последний выпуск на GitHub: \(tag).", offerReleases: false)
-                }
+                status = newer ? .available(tag) : .current
             } catch {
-                notify("Не удалось проверить обновления", "Проверь подключение или открой выпуски Fari на GitHub.", offerReleases: true)
+                status = .failed("Не удалось проверить выпуск на GitHub", detail: error.localizedDescription)
             }
         }
     }
@@ -118,16 +159,6 @@ final class ApplicationUpdates: NSObject, ObservableObject, NSMenuItemValidation
         return b.lexicographicallyPrecedes(a)
     }
 
-    private func notify(_ title: String, _ details: String, offerReleases: Bool) {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = details
-        alert.addButton(withTitle: "Готово")
-        if offerReleases { alert.addButton(withTitle: "Открыть выпуски") }
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(Self.releases) }
-    }
-
     #if canImport(Sparkle)
     private var isWorking: Bool {
         guard let studio else { return false }
@@ -137,18 +168,51 @@ final class ApplicationUpdates: NSObject, ObservableObject, NSMenuItemValidation
 }
 
 #if canImport(Sparkle)
+/// Sparkle reports these outcomes through the updater delegate, including during an interactive install.
+private final class QuietUpdateUserDriver: SPUStandardUserDriver {
+    override func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) { acknowledgement() }
+    override func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) { acknowledgement() }
+}
+
 extension ApplicationUpdates: SPUUpdaterDelegate, @preconcurrency SPUStandardUserDriverDelegate {
     var supportsGentleScheduledUpdateReminders: Bool { true }
 
-    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool {
-        immediateFocus && !isWorking && NSApp.activationPolicy() == .regular
-    }
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool { false }
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
-        if !handleShowingUpdate { availableVersion = update.displayVersionString }
+        status = .available(update.displayVersionString)
     }
 
-    func standardUserDriverWillFinishUpdateSession() { availableVersion = nil }
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        status = .available(item.displayVersionString)
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) { status = .current }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        guard let error = error as NSError? else {
+            if status == .checking { status = .idle }
+            return
+        }
+        if error.domain == SUSparkleErrorDomain {
+            if error.code == SUError.noUpdateError.rawValue { status = .current; return }
+            if error.code == SUError.installationCanceledError.rawValue { return }
+        }
+        let message: String
+        switch error.code {
+        case Int(SUError.signatureError.rawValue), Int(SUError.validationError.rawValue):
+            message = "Не удалось проверить подпись обновления"
+        case Int(SUError.appcastError.rawValue), Int(SUError.appcastParseError.rawValue):
+            message = "Не удалось проверить список обновлений"
+        default:
+            message = updateCheck == .updateInformation ? "Не удалось проверить обновления" : "Не удалось завершить обновление"
+        }
+        status = .failed(message, detail: error.localizedDescription)
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip { status = .idle }
+    }
 
     func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
                  untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
@@ -163,17 +227,30 @@ struct UpdatePreferencesRow: View {
     @ObservedObject var updates: ApplicationUpdates
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text("Fari " + updates.version).foregroundStyle(.secondary)
-            Spacer()
-            if let automatic = updates.automaticChecks {
-                Toggle("Проверять автоматически", isOn: Binding(get: { automatic }, set: { updates.setAutomaticChecks($0) }))
-                    .controlSize(.small)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("Fari " + updates.version).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button(updates.actionTitle) { updates.check(nil) }
+                    .dictationButton()
+                    .disabled(!updates.canCheck || updates.status == .checking)
+                    .accessibilityLabel(updates.menuTitle)
             }
-            Button(updates.availableVersion.map { "Доступна Fari \($0)" } ?? "Проверить обновления…") { updates.check(nil) }
-                .dictationButton()
-                .disabled(!updates.canCheck)
+            if let automatic = updates.automaticChecks {
+                HStack(spacing: 8) {
+                    Text("Проверять автоматически")
+                    Spacer(minLength: 4)
+                    Toggle("Проверять автоматически", isOn: Binding(get: { automatic }, set: { updates.setAutomaticChecks($0) }))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }
+            }
+            if let text = updates.statusText {
+                Text(text).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(updates.statusHelp ?? text)
+            }
         }
         .font(.system(size: 12))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -163,10 +163,6 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                 openFiles(urls)
             } else if showStudioAtStartup {
                 openStudio()
-                if !studio.permissionsReady, !defaults.bool(forKey: "hasSeenFariPermissions") {
-                    defaults.set(true, forKey: "hasSeenFariPermissions")
-                    showPermissions()
-                }
             }
         }
     }

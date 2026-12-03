@@ -13,6 +13,11 @@ final class LaunchAtLogin: ObservableObject {
 
     var enabled: Bool { status == .enabled }
 
+    var canRegister: Bool {
+        // A newly installed app may have no background item entry yet.
+        status == .notRegistered || status == .notFound
+    }
+
     func refresh() {
         let current = service.status
         if status != current {
@@ -23,7 +28,7 @@ final class LaunchAtLogin: ObservableObject {
 
     func setEnabled(_ enabled: Bool) {
         refresh()
-        guard enabled ? status == .notRegistered : status == .enabled || status == .requiresApproval else { return }
+        guard enabled ? canRegister : status == .enabled || status == .requiresApproval else { return }
         error = nil
         do {
             if enabled { try service.register() }
@@ -31,7 +36,7 @@ final class LaunchAtLogin: ObservableObject {
             refresh()
         } catch {
             refresh()
-            if enabled ? status != .enabled && status != .requiresApproval : status != .notRegistered {
+            if enabled ? status != .enabled && status != .requiresApproval : !canRegister {
                 self.error = "Не удалось изменить запуск: " + error.localizedDescription
             }
         }
@@ -72,7 +77,7 @@ struct LaunchAtLoginControls: View {
             ))
             .toggleStyle(.switch)
             .controlSize(.small)
-            .disabled(loginItem.status != .enabled && loginItem.status != .notRegistered)
+            .disabled(!loginItem.enabled && !loginItem.canRegister)
             .accessibilityIdentifier("fari.settings.launchAtLogin")
 
             if loginItem.status == .requiresApproval {
@@ -86,9 +91,6 @@ struct LaunchAtLoginControls: View {
                         .buttonStyle(.link)
                         .accessibilityIdentifier("fari.settings.launchAtLogin.cancelRegistration")
                 }
-            } else if loginItem.status == .notFound {
-                Text("macOS не нашла приложение для запуска при входе.")
-                    .foregroundStyle(.secondary)
             }
             if let error = loginItem.error {
                 Text(error)
