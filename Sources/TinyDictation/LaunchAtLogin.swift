@@ -71,13 +71,14 @@ struct LaunchAtLoginControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle("Запускать при входе в macOS", isOn: Binding(
-                get: { loginItem.enabled },
-                set: { loginItem.setEnabled($0) }
-            ))
+            Toggle(isOn: Binding(get: { loginItem.enabled }, set: { loginItem.setEnabled($0) })) {
+                Text("Запускать при входе в macOS")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             .toggleStyle(.switch)
             .controlSize(.small)
             .disabled(!loginItem.enabled && !loginItem.canRegister)
+            .accessibilityLabel("Запускать при входе в macOS")
             .accessibilityIdentifier("fari.settings.launchAtLogin")
 
             if loginItem.status == .requiresApproval {
