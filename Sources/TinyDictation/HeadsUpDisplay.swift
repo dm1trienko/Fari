@@ -1,4 +1,5 @@
 import AppKit
+import ColorSync
 import SwiftUI
 
 struct DictationAudioOption: Identifiable {
@@ -11,10 +12,23 @@ struct DictationAudioOption: Identifiable {
 
 @MainActor
 final class HeadsUpDisplay {
+    private struct Drag {
+        let pointer: NSPoint
+        let origin: NSPoint
+        var lastPosition: NSPoint?
+    }
+
+    private static let placementKey = "fari.dictationHUDPlacement"
     private let state = DictationDisplayState()
+    private let defaults: UserDefaults
     private let panel: DictationPanel
+    private let gripPanel = DictationPanel.auxiliary(title: "Переместить окно диктовки")
+    private let grip = DictationGrip()
     private let sourceButtonPanel = DictationPanel.auxiliary(title: "Источник звука")
     private let sourcePickerPanel = DictationPanel.auxiliary(title: "Выбор источника звука")
+    private var placement: DictationHUDPlacement?
+    private var drag: Drag?
+    private var displayObserver: NSObjectProtocol?
     private var displayGeneration = 0
     private var noticeDismissal: DispatchWorkItem?
     private var options: (() -> [DictationAudioOption])?
@@ -22,7 +36,11 @@ final class HeadsUpDisplay {
     private var globalClick: Any?
     private var localClick: Any?
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let stored = defaults.data(forKey: Self.placementKey) {
+            placement = try? JSONDecoder().decode(DictationHUDPlacement.self, from: stored)
+        }
         panel = DictationPanel(
             contentRect: .zero,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -43,6 +61,11 @@ final class HeadsUpDisplay {
         panel.hasShadow = true
         panel.animationBehavior = .none
         panel.alphaValue = 0
+        gripPanel.hasShadow = false
+        gripPanel.contentView = grip
+        grip.onStart = { [weak self] point in self?.beginDrag(at: point) }
+        grip.onMove = { [weak self] point in self?.moveDrag(to: point) }
+        grip.onFinish = { [weak self] point in self?.finishDrag(at: point) }
         sourceButtonPanel.contentView = DictationMouseView(rootView: DictationSourceButton(
             state: state, action: { [weak self] in self?.toggleSourcePicker() }
         ))
@@ -53,9 +76,17 @@ final class HeadsUpDisplay {
                 self?.chooseSource?(route)
             }
         ))
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.displayConfigurationChanged() } }
+    }
+
+    deinit {
+        if let displayObserver { NotificationCenter.default.removeObserver(displayObserver) }
     }
 
     func show(shortcut: DictationShortcut = .rightOption, mode: DictationActivationMode = .hold) {
+        endMovingWindow()
         hideSourceControls()
         state.reset()
         state.activationMode = mode
@@ -81,6 +112,8 @@ final class HeadsUpDisplay {
     }
 
     func hide() {
+        endMovingWindow()
+        gripPanel.orderOut(nil)
         hideSourceControls()
         noticeDismissal?.cancel()
         noticeDismissal = nil
@@ -100,6 +133,8 @@ final class HeadsUpDisplay {
     }
 
     func showMessage(_ text: String) {
+        endMovingWindow()
+        gripPanel.orderOut(nil)
         hideSourceControls()
         state.reset()
         state.phase = .notice
@@ -119,10 +154,7 @@ final class HeadsUpDisplay {
         self.options = options
         chooseSource = choose
         updateAudioSource(title: title, symbol: symbol)
-        let frame = panel.frame
-        sourceButtonPanel.setFrame(NSRect(x: frame.maxX - 16 - DictationDisplayState.sourceButtonWidth,
-                                          y: frame.maxY - 39,
-                                          width: DictationDisplayState.sourceButtonWidth, height: 26), display: true)
+        positionControls()
         sourceButtonPanel.orderFrontRegardless()
     }
 
@@ -142,11 +174,9 @@ final class HeadsUpDisplay {
         state.audioOptions = choices
         let anchor = sourceButtonPanel.frame
         let visible = sourceButtonPanel.screen?.visibleFrame ?? panel.screen?.visibleFrame ?? panel.frame
-        let width = min(CGFloat(278), visible.width - 24)
-        let height = min(CGFloat(304), CGFloat(45 + choices.count * 30), visible.height - 44)
-        let x = min(max(anchor.maxX - width, visible.minX + 8), visible.maxX - width - 8)
-        let y = min(panel.frame.maxY + 8, visible.maxY - height - 8)
-        sourcePickerPanel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        let pickerFrame = DictationHUDPlacement.pickerFrame(anchor: anchor, hud: panel.frame,
+                                                           visible: visible, rows: choices.count)
+        sourcePickerPanel.setFrame(pickerFrame, display: true)
         sourcePickerPanel.orderFrontRegardless()
         globalClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             DispatchQueue.main.async { self?.dismissIfClickedOutside() }
@@ -188,13 +218,14 @@ final class HeadsUpDisplay {
         displayGeneration += 1
         let wasVisible = panel.isVisible
         if let frame = displayFrame() {
-            panel.setFrame(frame, display: true)
+            moveWindow(to: frame)
         }
         if !wasVisible {
             panel.alphaValue = 0
             state.isPresented = false
         }
         panel.orderFrontRegardless()
+        if state.phase != .notice { gripPanel.orderFrontRegardless() }
         state.isPresented = true
         NSAnimationContext.runAnimationGroup { animation in
             animation.duration = 0.16
@@ -203,11 +234,140 @@ final class HeadsUpDisplay {
     }
 
     private func displayFrame() -> NSRect? {
-        let cursor = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(cursor) } ?? NSScreen.main
-        guard let visible = screen?.visibleFrame else { return nil }
-        let width = min(472, visible.width - 36)
-        return NSRect(x: (visible.midX - width / 2).rounded(), y: visible.minY + 40, width: width, height: 138)
+        let screens = NSScreen.screens
+        let preferred = placement.flatMap { placement in
+            screens.first { placement.displayID == $0.hudDisplayID }
+        }
+        guard let screen = preferred ?? screen(at: NSEvent.mouseLocation) else { return nil }
+        return DictationHUDPlacement.frame(in: screen.visibleFrame, placement: placement)
+    }
+
+    private func screen(at point: NSPoint) -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(point) } ?? panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func beginDrag(at point: NSPoint) {
+        guard state.isPresented, state.phase != .notice else { return }
+        dismissSourcePicker()
+        drag = Drag(pointer: point, origin: panel.frame.origin)
+    }
+
+    private func moveDrag(to point: NSPoint) {
+        guard var drag else { return }
+        let x = point.x - drag.pointer.x
+        let y = point.y - drag.pointer.y
+        guard drag.lastPosition != nil || abs(x) > 2 || abs(y) > 2 else { return }
+        drag.lastPosition = point
+        self.drag = drag
+        var frame = panel.frame
+        frame.origin = NSPoint(x: drag.origin.x + x, y: drag.origin.y + y)
+        // The grip stays under the pointer while crossing a display edge. Clamp when the pointer is released.
+        moveWindow(to: frame)
+    }
+
+    private func finishDrag(at point: NSPoint) {
+        moveDrag(to: point)
+        defer { drag = nil }
+        guard drag?.lastPosition != nil, let screen = screen(at: point) else { return }
+        let fitted = DictationHUDPlacement.fit(origin: panel.frame.origin, in: screen.visibleFrame)
+        let placement = DictationHUDPlacement(displayID: screen.hudDisplayID, frame: fitted, visible: screen.visibleFrame)
+        self.placement = placement
+        if let encoded = try? JSONEncoder().encode(placement) { defaults.set(encoded, forKey: Self.placementKey) }
+        moveWindow(to: fitted)
+    }
+
+    private func endMovingWindow() {
+        if let position = drag?.lastPosition { finishDrag(at: position) }
+        else { drag = nil }
+        grip.stopTracking()
+    }
+
+    private func displayConfigurationChanged() {
+        guard state.isPresented else { return }
+        endMovingWindow()
+        dismissSourcePicker()
+        if let frame = displayFrame() { moveWindow(to: frame) }
+    }
+
+    private func moveWindow(to frame: NSRect) {
+        panel.setFrame(frame, display: true)
+        positionControls()
+    }
+
+    private func positionControls() {
+        let frame = panel.frame
+        gripPanel.setFrame(NSRect(x: frame.midX - 34, y: frame.maxY - 14, width: 68, height: 14), display: true)
+        if state.audioTitle != nil {
+            let width = DictationDisplayState.sourceButtonWidth
+            sourceButtonPanel.setFrame(NSRect(x: frame.maxX - 16 - width, y: frame.maxY - 39,
+                                              width: width, height: 26), display: true)
+        }
+    }
+}
+
+private extension NSScreen {
+    var hudDisplayID: String {
+        let key = NSDeviceDescriptionKey("NSScreenNumber")
+        guard let number = deviceDescription[key] as? NSNumber else { return localizedName }
+        if let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() {
+            return CFUUIDCreateString(nil, uuid) as String
+        }
+        return number.stringValue
+    }
+}
+
+private struct DictationHUDPlacement: Codable {
+    let displayID: String
+    private let x: CGFloat
+    private let y: CGFloat
+    private static let margin: CGFloat = 8
+
+    init(displayID: String, frame: NSRect, visible: NSRect) {
+        self.displayID = displayID
+        let available = visible.insetBy(dx: Self.margin, dy: Self.margin)
+        x = Self.fraction(frame.minX - available.minX, travel: available.width - frame.width)
+        y = Self.fraction(frame.minY - available.minY, travel: available.height - frame.height)
+    }
+
+    static func frame(in visible: NSRect, placement: Self?) -> NSRect {
+        let size = size(in: visible)
+        if let placement {
+            let available = visible.insetBy(dx: margin, dy: margin)
+            let origin = NSPoint(x: available.minX + fraction(placement.x, travel: 1) * (available.width - size.width),
+                                 y: available.minY + fraction(placement.y, travel: 1) * (available.height - size.height))
+            return fit(origin: origin, in: visible)
+        }
+        return fit(origin: NSPoint(x: (visible.midX - size.width / 2).rounded(), y: visible.minY + 40),
+                   in: visible)
+    }
+
+    static func fit(origin: NSPoint, in visible: NSRect) -> NSRect {
+        let size = size(in: visible)
+        let x = min(max(origin.x, visible.minX + margin), visible.maxX - margin - size.width)
+        let y = min(max(origin.y, visible.minY + margin), visible.maxY - margin - size.height)
+        return NSRect(origin: NSPoint(x: x, y: y), size: size)
+    }
+
+    private static func size(in visible: NSRect) -> NSSize {
+        NSSize(width: min(472, visible.width - 36), height: min(138, visible.height - 2 * margin))
+    }
+
+    private static func fraction(_ distance: CGFloat, travel: CGFloat) -> CGFloat {
+        guard distance.isFinite, travel > 0 else { return 0.5 }
+        return min(1, max(0, distance / travel))
+    }
+
+    static func pickerFrame(anchor: NSRect, hud: NSRect, visible: NSRect, rows: Int) -> NSRect {
+        let width = min(CGFloat(278), visible.width - 24)
+        let desired = min(CGFloat(304), CGFloat(45 + rows * 30))
+        let above = visible.maxY - hud.maxY - 2 * margin
+        let below = hud.minY - visible.minY - 2 * margin
+        let opensAbove = above >= desired || above >= below
+        let height = min(desired, max(28, opensAbove ? above : below), visible.height - 2 * margin)
+        let x = min(max(anchor.maxX - width, visible.minX + margin), visible.maxX - width - margin)
+        let anchored = opensAbove ? hud.maxY + margin : hud.minY - margin - height
+        let y = min(max(anchored, visible.minY + margin), visible.maxY - margin - height)
+        return NSRect(x: x, y: y, width: width, height: height)
     }
 }
 
@@ -231,6 +391,67 @@ private final class DictationPanel: NSPanel {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.animationBehavior = .none
         return panel
+    }
+}
+
+private final class DictationGrip: NSView {
+    var onStart: ((NSPoint) -> Void)?
+    var onMove: ((NSPoint) -> Void)?
+    var onFinish: ((NSPoint) -> Void)?
+    private var trackingDrag = false
+
+    init() {
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.handle)
+        setAccessibilityLabel("Переместить окно диктовки")
+        toolTip = "Перетащи окно диктовки"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let handle = NSRect(x: bounds.midX - 15, y: bounds.midY - 1.5, width: 30, height: 3)
+        NSColor.white.withAlphaComponent(trackingDrag ? 0.68 : 0.35).setFill()
+        NSBezierPath(roundedRect: handle, xRadius: 1.5, yRadius: 1.5).fill()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !trackingDrag, let origin = screenLocation(for: event) else { return }
+        trackingDrag = true
+        needsDisplay = true
+        NSCursor.closedHand.push()
+        onStart?(origin)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if trackingDrag, let point = screenLocation(for: event) { onMove?(point) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard trackingDrag else { return }
+        let point = screenLocation(for: event)
+        stopTracking()
+        if let point { onFinish?(point) }
+    }
+
+    func stopTracking() {
+        guard trackingDrag else { return }
+        trackingDrag = false
+        needsDisplay = true
+        NSCursor.pop()
+    }
+
+    private func screenLocation(for event: NSEvent) -> NSPoint? {
+        if let location = event.cgEvent?.location, let primary = NSScreen.screens.first {
+            return NSPoint(x: location.x, y: primary.frame.maxY - location.y)
+        }
+        return window?.convertPoint(toScreen: event.locationInWindow)
     }
 }
 

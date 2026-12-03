@@ -264,6 +264,7 @@ final class MicrophoneCapture: @unchecked Sendable {
             watch(session, startupGrace: MicrophoneDevice.isBluetooth(hardwareID) ? 4.5 : 1.1)
             samples.activate()
         } catch {
+            samples.cancel()
             engine.stop()
             input.removeTap(onBus: 0)
             throw error
@@ -384,8 +385,14 @@ private final class MicrophoneSamples {
     private var sourceFormat: AVAudioFormat?
     private var converter: AudioResampler?
 
+    // Keep the first device callbacks private until the requested hardware UID is verified.
+    // At 16 kHz, five seconds of mono Float PCM costs at most 320 KB.
+    private static let startupLimit = Int(AudioResampler.sampleRate) * 5
+    private enum Phase { case verifying, draining, active, stopped }
     private struct State {
-        var active = false
+        var phase = Phase.verifying
+        var pending: [Float] = []
+        var pendingLevel: Float = 0
         var lastDelivery: TimeInterval?
     }
 
@@ -395,21 +402,51 @@ private final class MicrophoneSamples {
     }
 
     var lastDelivery: TimeInterval? { state.withLock { $0.lastDelivery } }
-    func activate() { state.withLock { $0.active = true } }
-    func cancel() { state.withLock { $0.active = false } }
+    func activate() {
+        guard state.withLock({ state in
+            guard state.phase == .verifying else { return false }
+            state.phase = .draining
+            return true
+        }) else { return }
+        // A callback arriving during the flush joins the next batch before live delivery opens.
+        while let batch = state.withLock({ state -> ([Float], Float)? in
+            guard state.phase == .draining else { return nil }
+            guard !state.pending.isEmpty else { state.phase = .active; return nil }
+            let batch = (state.pending, state.pendingLevel)
+            state.pending = []
+            state.lastDelivery = ProcessInfo.processInfo.systemUptime
+            return batch
+        }) {
+            consume(batch.0, batch.1)
+        }
+    }
+
+    func cancel() {
+        state.withLock { $0.phase = .stopped; $0.pending = [] }
+    }
 
     func receive(_ buffer: AVAudioPCMBuffer) {
-        guard buffer.frameLength > 0, state.withLock({ $0.active }) else { return }
+        guard buffer.frameLength > 0, state.withLock({ $0.phase != .stopped }) else { return }
         if sourceFormat != buffer.format {
             converter = AudioResampler(input: buffer.format)
             sourceFormat = buffer.format
         }
         guard var samples = converter?.samples(from: buffer), !samples.isEmpty else { return }
         let level = signal.amplifyAndMeasure(&samples)
+        let pcm = samples
         let deliver = state.withLock {
-            guard $0.active else { return false }
-            $0.lastDelivery = ProcessInfo.processInfo.systemUptime
-            return true
+            switch $0.phase {
+            case .verifying, .draining:
+                let space = Self.startupLimit - $0.pending.count
+                $0.pending.append(contentsOf: pcm.prefix(space))
+                $0.pendingLevel = level
+                return false
+            case .active:
+                $0.lastDelivery = ProcessInfo.processInfo.systemUptime
+                return true
+            case .stopped:
+                return false
+            }
         }
         if deliver { consume(samples, level) }
     }

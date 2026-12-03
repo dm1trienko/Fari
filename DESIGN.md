@@ -4,7 +4,7 @@ This is a native macOS app for dictation and transcription of speech from audio 
 
 ## Recording
 
-The recording panel appears near the bottom of the display where dictation began. It keeps focus in the target application. The source control accepts mouse input while the recording is in progress. Its waveform reflects microphone amplitude. Committed words have higher contrast than words the recognizer may revise. The view follows new words as the sentence grows.
+The recording panel initially appears near the bottom of the display where dictation began. It can be moved during recording and remembers the chosen position. It keeps focus in the target application. The source control accepts mouse input while the recording is in progress. Its waveform reflects microphone amplitude. Committed words have higher contrast than words the recognizer may revise. The view follows new words as the sentence grows.
 
 The original Glong sprite listens alongside the waveform. Motion follows the recording state. The waveform settles when the input gets quiet. The panel respects Reduce Motion and Reduce Transparency. On macOS 26 and later, its surface and status control use native Liquid Glass. Earlier releases use macOS materials.
 

@@ -144,15 +144,16 @@ final class RecognitionWorker {
         }
     }
 
-    func begin(_ id: UUID, failed: @escaping (Error) -> Void) {
+    func begin(_ id: UUID, ready: @escaping (Result<Void, Error>) -> Void) {
         queue.async {
             do {
                 guard let model = self.model else { throw RecognitionError.sessionUnavailable }
                 self.current = (id, try model.start())
                 self.pending.removeAll(keepingCapacity: true)
                 self.previous = Transcript()
+                DispatchQueue.main.async { ready(.success(())) }
             } catch {
-                DispatchQueue.main.async { failed(error) }
+                DispatchQueue.main.async { ready(.failure(error)) }
             }
         }
     }

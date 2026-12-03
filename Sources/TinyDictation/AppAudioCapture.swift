@@ -63,7 +63,6 @@ final class AppAudioCapture {
             throw error
         }
         self.driver = driver
-        pending.activate()
     }
 
     func stop() {
@@ -109,29 +108,26 @@ private protocol AppAudioDriver: AnyObject, Sendable {
 }
 
 private final class AppAudioDelivery: @unchecked Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: State.pending)
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
     private let gain: MicrophoneSignal
     private let consume: ([Float], Float) -> Void
-
-    private enum State { case pending, active, stopped }
 
     init(gain: MicrophoneSignal, consume: @escaping ([Float], Float) -> Void) {
         self.gain = gain
         self.consume = consume
     }
 
-    func activate() { state.withLock { if $0 == .pending { $0 = .active } } }
-    func cancel() { state.withLock { $0 = .stopped } }
+    func cancel() { stopped.withLock { $0 = true } }
     func check() throws {
-        if state.withLock({ $0 == .stopped }) { throw CancellationError() }
+        if stopped.withLock({ $0 }) { throw CancellationError() }
     }
 
     func receive(_ buffer: AVAudioPCMBuffer, resampler: AudioResampler) {
-        guard state.withLock({ $0 == .active }) else { return }
+        guard !stopped.withLock({ $0 }) else { return }
         var samples = resampler.samples(from: buffer)
         guard !samples.isEmpty else { return }
         let level = gain.amplifyAndMeasure(&samples)
-        if state.withLock({ $0 == .active }) { consume(samples, level) }
+        if !stopped.withLock({ $0 }) { consume(samples, level) }
     }
 }
 

@@ -337,8 +337,11 @@ struct StudioView: View {
                 .padding(19)
                 .studioSurface(radius: 18)
             }
-            if let updates = state.updates {
-                UpdatePreferencesRow(updates: updates)
+            VStack(alignment: .leading, spacing: 10) {
+                LaunchAtLoginControls()
+                if let updates = state.updates {
+                    UpdatePreferencesRow(updates: updates)
+                }
             }
         }
     }

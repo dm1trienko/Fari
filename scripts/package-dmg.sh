@@ -39,7 +39,9 @@ image="$staging/image"
 materials="$image/Материалы"
 layout_cache="$project/.build/dmg-layout"
 artwork="$source/Assets/Installer"
-mkdir -p "$source/vendor/tinyasr" "$source/scripts" "$source/Runtime" "$artwork" "$materials" "$image/.background" "$mount_dir"
+mkdir -p "$source/vendor/tinyasr" "$source/scripts" "$source/Runtime" "$artwork" "$materials" "$image/.background" "$image/.fseventsd" "$mount_dir"
+# The read-only distribution volume never needs a local file-event journal.
+touch "$image/.fseventsd/no_log"
 for item in Package.swift Info.plist Signing.entitlements LICENSE TinyASR-NOTICE.txt Sources licenses; do
     /usr/bin/ditto --noextattr --norsrc "$project/$item" "$source/$item"
 done
@@ -93,6 +95,7 @@ fi
 /usr/bin/tiffutil -cathidpicheck "$artwork/background.png" "$artwork/background@2x.png" -out "$image/.background/Fari.tiff"
 
 printf '%s|%s\n' "$APP_DISPLAY_NAME" "$APP_ARTIFACT_NAME" > "$source/scripts/release-brand.conf"
+/usr/bin/find "$source" -type f -name .DS_Store -delete
 /usr/bin/ditto -c -k --norsrc --keepParent "$source" "$materials/$APP_ARTIFACT_NAME-source.zip"
 /usr/bin/ditto "$app" "$image/$APP_BUNDLE_NAME"
 ln -s /Applications "$image/Applications"

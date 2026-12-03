@@ -3,6 +3,7 @@ import ApplicationServices
 import AVFoundation
 import Combine
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 @MainActor
@@ -55,7 +56,6 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
     }
     private var modelAfterDictation: SpeechModel?
-    private var prepared = false
     private var modelError: String?
     private var paused = false
     private var sleeping = false
@@ -66,13 +66,17 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var lastText = ""
     private var lastCompletedID: UUID?
     private var lastLevelAt: TimeInterval = 0
-    private var captureSubmit: (([Float]) -> Void)?
+    private var liveInput: (buffer: LivePCMBuffer, model: SpeechModel)?
     private var sessionAudioSource: LiveAudioSource?
     private var sourceCompletionNotice: String?
     private var waitingAfterSourceLoss: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let resources = Bundle.main.resourceURL else { return }
+        let showStudioAtStartup = LaunchAtLogin.shouldShowStudio(
+            event: NSAppleEventManager.shared().currentAppleEvent,
+            status: SMAppService.mainApp.status
+        )
         let defaults = UserDefaults.standard
         if let data = defaults.data(forKey: "shortcut"),
            let value = try? JSONDecoder().decode(DictationShortcut.self, from: data) {
@@ -131,7 +135,6 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         worker.prepare(resources: resources) { [weak self] error in
             guard let self else { return }
             self.modelError = error?.localizedDescription
-            self.prepared = error == nil
             self.refreshPermissions()
             self.refreshMenu()
         }
@@ -158,7 +161,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                 let urls = pendingFiles
                 pendingFiles.removeAll()
                 openFiles(urls)
-            } else {
+            } else if showStudioAtStartup {
                 openStudio()
                 if !studio.permissionsReady, !defaults.bool(forKey: "hasSeenFariPermissions") {
                     defaults.set(true, forKey: "hasSeenFariPermissions")
@@ -187,6 +190,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         hotKey.stop()
         stopAudioTest()
         liveAudio.stop()
+        liveInput?.buffer.cancel()
         historyQueue.sync {}
     }
 
@@ -204,6 +208,10 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var canStartSelectedModel: Bool {
+        studio.selectedModel == .tiny ? modelError == nil : studio.installedModels.contains(studio.selectedModel)
+    }
+
     private func refreshPermissions() {
         let trusted = AXIsProcessTrusted()
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -215,11 +223,13 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         let microphoneRequired = currentSource == .microphone
         if permissions.microphoneRequired != microphoneRequired { permissions.microphoneRequired = microphoneRequired }
         if studio.permissionsReady != permissionsReady { studio.permissionsReady = permissionsReady }
-        let modelReady = studio.selectedModel == .tiny ? prepared : studio.installedModels.contains(studio.selectedModel)
-        if modelReady && permissionsReady && !paused && !sleeping && !studio.recordingShortcut {
+        let modelAvailable = canStartSelectedModel
+        if modelAvailable && permissionsReady && !paused && !sleeping && !studio.recordingShortcut {
             hotKey.start()
         } else if hotKey.isInstalled {
-            stopDictation(preservingText: !permissionsReady || !modelReady || sleeping)
+            let loadingError = liveInput?.model == .tiny ? modelError : nil
+            stopDictation(preservingText: !permissionsReady || !modelAvailable || sleeping)
+            if let loadingError { display.showMessage(loadingError) }
             hotKey.stop()
         }
         if studio.hotKeyReady != hotKey.isInstalled { studio.hotKeyReady = hotKey.isInstalled }
@@ -235,7 +245,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             permissions.guidingAccessibility = false
             permissionPanel.finishGuidance()
         }
-        let needsInput = modelReady && permissionsReady && !hotKey.isInstalled && !paused && !studio.recordingShortcut
+        let needsInput = modelAvailable && permissionsReady && !hotKey.isInstalled && !paused && !studio.recordingShortcut
         if permissions.needsInput != needsInput { permissions.needsInput = needsInput }
     }
 
@@ -623,12 +633,12 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     private func startAudio(_ route: LiveAudioRoute, id: UUID, updatingSelection: Bool) {
-        guard let submit = captureSubmit else { return }
+        guard let buffer = liveInput?.buffer else { return }
         studio.audioSourceChanging = true
         studio.audioSourceError = nil
         display.setAudioSourceChanging(true)
         display.showAudioSourceNotice(waitingAfterSourceLoss.map { $0 + " · Подключаю новый источник" })
-        liveAudio.replace(with: route, gain: Float(studio.microphoneGain), submit: submit, level: { [weak self] value in
+        liveAudio.replace(with: route, gain: Float(studio.microphoneGain), submit: buffer.append, level: { [weak self] value in
             self?.showLevel(value, id: id)
         }, unavailable: { [weak self] in
             self?.endForUnavailableSource("Источник звука отключен")
@@ -838,7 +848,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
 
     private func begin() {
         guard case .idle = phase, !paused, readyForAudioSource(studio.audioSource),
-              studio.selectedModel != .tiny || prepared else { return }
+              canStartSelectedModel else { return }
         stopAudioTest()
         let destination = TextDestination.focused()
         if destination?.isSecure == true {
@@ -847,6 +857,13 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         }
         let id = UUID()
         let model = studio.selectedModel
+        let buffer = LivePCMBuffer { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, case .recording(let active, _) = self.phase, active == id else { return }
+                self.finish()
+            }
+        }
+        liveInput = (buffer, model)
         lastCompletedID = nil
         sessionAudioSource = studio.audioSource
         sourceCompletionNotice = nil
@@ -858,18 +875,38 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         display.configureAudioSource(title: audioHUDTitle, symbol: studio.audioSourceSymbol, options: { [weak self] in
             self?.audioHUDChoices() ?? []
         }, choose: { [weak self] route in self?.selectAudioRoute(route) })
-        do {
-            let consume: ([Float]) -> Void
-            if model == .tiny {
-                let worker = self.worker
-                worker.begin(id) { [weak self] error in
-                    self?.fail(id, message: error.localizedDescription)
+        startAudio(LiveAudioRoute(source: studio.audioSource, microphoneID: studio.microphoneID),
+                   id: id, updatingSelection: false)
+        DispatchQueue.main.async { [weak self] in
+            self?.beginRecognition(id: id, destination: destination, model: model, buffer: buffer)
+        }
+        if hotKey.activationMode == .hold {
+            checkHeldKey(id: id, delay: 300)
+        }
+    }
+
+    private func beginRecognition(id: UUID, destination: TextDestination?, model: SpeechModel, buffer: LivePCMBuffer) {
+        guard liveInput?.buffer === buffer else { return }
+        if model == .tiny {
+            let worker = self.worker
+            worker.begin(id) { [weak self] outcome in
+                guard let self, self.liveInput?.buffer === buffer else { return }
+                switch outcome {
+                case .success:
+                    buffer.attach(push: { [weak self] samples in
+                        worker.push(samples, id: id) { [weak self] transcript in self?.show(transcript, id: id) }
+                    }, finish: { [weak self] in
+                        worker.finish(id) { [weak self] text in self?.complete(id, destination: destination, text: text, model: model) }
+                    })
+                case .failure(let error):
+                    self.fail(id, message: error.localizedDescription)
                 }
-                consume = { [weak self] samples in
-                    worker.push(samples, id: id) { [weak self] transcript in self?.show(transcript, id: id) }
-                }
-            } else {
-                let session = try giga.begin(model: model, update: { [weak self] text in
+            }
+        } else {
+            do {
+                try giga.begin(model: model, ready: { session in
+                    buffer.attach(push: session.push, finish: session.finish)
+                }, update: { [weak self] text in
                     self?.show(Transcript(committed: "", partial: text), id: id)
                 }, result: { [weak self] outcome in
                     switch outcome {
@@ -877,17 +914,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                     case .failure(let error): self?.fail(id, message: error.localizedDescription)
                     }
                 })
-                consume = { samples in session.push(samples) }
+            } catch {
+                fail(id, message: error.localizedDescription)
             }
-            captureSubmit = consume
-            startAudio(LiveAudioRoute(source: studio.audioSource, microphoneID: studio.microphoneID),
-                       id: id, updatingSelection: false)
-        } catch {
-            fail(id, message: error.localizedDescription)
-            return
-        }
-        if hotKey.activationMode == .hold {
-            checkHeldKey(id: id, delay: 300)
         }
     }
 
@@ -924,19 +953,24 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     private func finish() {
-        guard case .recording(let id, let destination) = phase else { return }
+        guard case .recording(let id, let destination) = phase, let liveInput else { return }
         phase = .finishing(id, destination)
         stopLiveAudio()
         display.finishListening()
-        if studio.selectedModel == .tiny {
-            worker.finish(id) { [weak self] text in self?.complete(id, destination: destination, text: text, model: .tiny) }
-        } else {
-            giga.finish()
+        if liveInput.buffer.reachedLimit {
+            sourceCompletionNotice = "Запись ограничена первой минутой из-за загрузки модели"
+            display.showAudioSourceNotice(sourceCompletionNotice)
+        }
+        if !liveInput.buffer.finish() {
+            if liveInput.model == .tiny { worker.cancel(id) }
+            else { giga.cancelUtterance() }
+            complete(id, destination: destination, text: "", model: liveInput.model)
         }
     }
 
     private func complete(_ id: UUID, destination: TextDestination?, text: String, model: SpeechModel) {
         guard case .finishing(let active, _) = phase, active == id else { return }
+        liveInput = nil
         sessionAudioSource = nil
         phase = .idle
         defer { warmSelectedModel() }
@@ -998,15 +1032,17 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         if preservingText { liveRecovery.interrupt(id: id) }
         else { liveRecovery.cancel(id: id) }
         sourceCompletionNotice = nil
+        let recognition = liveInput
+        recognition?.buffer.cancel()
+        liveInput = nil
         stopLiveAudio()
-        if studio.selectedModel == .tiny { worker.cancel(id) }
-        else { giga.cancel() }
+        if recognition?.model == .tiny { worker.cancel(id) }
+        else { giga.cancelUtterance() }
         display.hide()
     }
 
     private func stopLiveAudio() {
         liveAudio.stop()
-        captureSubmit = nil
         waitingAfterSourceLoss = nil
         studio.audioSourceChanging = false
         display.setAudioSourceChanging(false)

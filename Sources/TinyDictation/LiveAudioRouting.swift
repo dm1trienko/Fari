@@ -56,15 +56,25 @@ final class LiveAudioRouting {
         input.endpoint.setGain(gain)
         let token = input.token
         let gate = self.gate
+        // A device can produce its first buffers before its async start returns.
+        // During a handover the existing source keeps the gate until the new one succeeds.
+        if active == nil { gate.select(token) }
         opening = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             do {
-                try await input.endpoint.start({ [weak self] samples, value in
+                try await input.endpoint.start({ samples, value in
                     guard gate.submit(from: token, samples: samples, to: submit) else { return }
-                    DispatchQueue.main.async { [weak self] in
-                        if self?.active?.token == token { level(value) }
+                    DispatchQueue.main.async {
+                        if gate.isSelected(token) { level(value) }
                     }
                 }, { [weak self] in
-                    if self?.active?.token == token { unavailable() }
+                    guard let self else { return }
+                    if self.active?.token == token {
+                        unavailable()
+                    } else if self.candidate?.token == token {
+                        self.cancelPending()
+                        completion(.failure(LiveInputError.sourceUnavailable))
+                    }
                 })
                 guard let self, self.candidate?.token == token, !Task.isCancelled else {
                     input.endpoint.stop()
@@ -78,10 +88,14 @@ final class LiveAudioRouting {
                 previous?.endpoint.stop()
                 completion(.success(()))
             } catch {
-                input.endpoint.stop()
-                guard let self, self.candidate?.token == token, !Task.isCancelled else { return }
+                gate.deselect(token)
+                guard let self, self.candidate?.token == token, !Task.isCancelled else {
+                    input.endpoint.stop()
+                    return
+                }
                 self.candidate = nil
                 self.opening = nil
+                input.endpoint.stop()
                 completion(.failure(error))
             }
         }
@@ -93,12 +107,15 @@ final class LiveAudioRouting {
     }
 
     func stop() {
-        discardActive()
+        gate.select(nil)
+        let previous = active
+        active = nil
         cancelPending()
+        previous?.endpoint.stop()
     }
 
     func discardActive() {
-        gate.select(nil)
+        gate.select(candidate?.token)
         let previous = active
         active = nil
         previous?.endpoint.stop()
@@ -106,6 +123,7 @@ final class LiveAudioRouting {
 
     func cancelPending() {
         let pending = candidate
+        if let pending { gate.deselect(pending.token) }
         candidate = nil
         opening?.cancel()
         opening = nil
@@ -144,6 +162,8 @@ private final class AudioInputGate: @unchecked Sendable {
     private var selected: UUID?
 
     func select(_ token: UUID?) { lock.withLock { selected = token } }
+    func deselect(_ token: UUID) { lock.withLock { if selected == token { selected = nil } } }
+    func isSelected(_ token: UUID) -> Bool { lock.withLock { selected == token } }
 
     func submit(from token: UUID, samples: [Float], to submit: ([Float]) -> Void) -> Bool {
         lock.withLock {
@@ -155,12 +175,13 @@ private final class AudioInputGate: @unchecked Sendable {
 }
 
 private enum LiveInputError: LocalizedError {
-    case microphonePermission, microphoneMissing
+    case microphonePermission, microphoneMissing, sourceUnavailable
 
     var errorDescription: String? {
         switch self {
         case .microphonePermission: return "Разреши Fari доступ к микрофону в настройках macOS."
         case .microphoneMissing: return "Микрофон недоступен. Выбери другой источник звука."
+        case .sourceUnavailable: return "Источник звука отключен. Выбери другой источник."
         }
     }
 }

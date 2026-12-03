@@ -4,12 +4,16 @@ import Foundation
 enum LegacyPreferences {
     private static let appIDs: Set<String> = ["local.eremey.fari", "local.eremey.fari.dev"]
     private static let previousID = "local.eremey.tinydictation"
-    private static let marker = "didImportLegacyPreferencesV1"
-    private static let keys = ["speechModel", "shortcut", "microphoneID", "microphoneGain", "placement",
-                               "hotKeyPaused", "NSWindow Frame TinyDictationStudio"]
+    private static let keys = [
+        "speechModel", "shortcut", "microphoneID", "microphoneGain", "placement",
+        "hotKeyPaused", "dictationActivationMode", "fari.liveAudioSource", "fari.liveAudioApplications",
+        "fari.dictationHUDPlacement", "NSWindow Frame TinyDictationStudio"
+    ]
 
     static func migrateIfNeeded() {
         guard let currentID = Bundle.main.bundleIdentifier, appIDs.contains(currentID) else { return }
+        let isPublic = currentID == "local.eremey.fari"
+        let marker = isPublic ? "didImportFariPreferencesV2" : "didImportLegacyPreferencesV1"
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: marker),
               let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
@@ -26,8 +30,11 @@ enum LegacyPreferences {
         defaults.synchronize()
         let current = defaults.persistentDomain(forName: currentID) ?? [:]
         guard current[marker] as? Bool != true else { return }
-        let legacy = defaults.persistentDomain(forName: previousID) ?? [:]
-        for (key, value) in missingSettings(in: current, from: legacy) { defaults.set(value, forKey: key) }
+        var previous = defaults.persistentDomain(forName: previousID) ?? [:]
+        if isPublic, let development = defaults.persistentDomain(forName: "local.eremey.fari.dev") {
+            previous.merge(development) { _, moreRecent in moreRecent }
+        }
+        for (key, value) in missingSettings(in: current, from: previous) { defaults.set(value, forKey: key) }
         defaults.set(true, forKey: marker)
         defaults.synchronize()
     }

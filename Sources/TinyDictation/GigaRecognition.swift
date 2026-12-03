@@ -8,6 +8,7 @@ final class GigaSession {
     private let worker: GigaWorkerTransport
 
     convenience init(model: SpeechModel, mode: Mode = .live,
+                     ready: @escaping () -> Void = {},
                      update: @escaping (String) -> Void, finished: @escaping (Result<String, Error>) -> Void) throws {
         guard model != .tiny, FileManager.default.fileExists(atPath: GigaPaths.root.path) else {
             throw GigaWorkerError("Установи модель и среду Giga в настройках Fari.")
@@ -25,13 +26,15 @@ final class GigaSession {
                   arguments: ["-u", GigaPaths.worker.path, "--model-dir", GigaPaths.modelDirectory(model).path,
                               "--mode", mode.rawValue, "--language", "auto", "--owner-pid", String(getpid())],
                   modelLock: modelLock,
+                  ready: ready,
                   update: update, finished: finished)
     }
 
-    init(executable: URL, arguments: [String], modelLock: GigaModelFileLock? = nil, update: @escaping (String) -> Void,
+    init(executable: URL, arguments: [String], modelLock: GigaModelFileLock? = nil,
+         ready: @escaping () -> Void = {}, update: @escaping (String) -> Void,
          finished: @escaping (Result<String, Error>) -> Void) {
         worker = GigaWorkerTransport(executable: executable, arguments: arguments, modelLock: modelLock,
-                                     update: update, finished: finished)
+                                     ready: ready, update: update, finished: finished)
         worker.start()
     }
 
@@ -86,10 +89,12 @@ private final class GigaWorkerTransport: @unchecked Sendable {
     private var childExited = false
     private var pendingPartial: String?
     private var scheduledPartial = false
+    private var readyCallback: (() -> Void)?
     private var update: ((String) -> Void)?
     private var finished: ((Result<String, Error>) -> Void)?
 
-    init(executable: URL, arguments: [String], modelLock: GigaModelFileLock?, update: @escaping (String) -> Void,
+    init(executable: URL, arguments: [String], modelLock: GigaModelFileLock?, ready: @escaping () -> Void,
+         update: @escaping (String) -> Void,
          finished: @escaping (Result<String, Error>) -> Void) {
         process.executableURL = executable
         process.arguments = arguments
@@ -102,6 +107,7 @@ private final class GigaWorkerTransport: @unchecked Sendable {
         environment["HF_HUB_OFFLINE"] = "1"
         process.environment = environment
         self.modelLock = modelLock
+        self.readyCallback = ready
         self.update = update
         self.finished = finished
         processLifetime.enter()
@@ -336,7 +342,13 @@ private final class GigaWorkerTransport: @unchecked Sendable {
         defer { lock.unlock() }
         guard outcome == nil else { return }
         lastActivity = ProcessInfo.processInfo.systemUptime
-        if event["ready"] as? Bool == true { ready = true }
+        if event["ready"] as? Bool == true {
+            ready = true
+            if let readyCallback {
+                self.readyCallback = nil
+                callbacks.async { readyCallback() }
+            }
+        }
         else if let text = event["partial"] as? String, finalText == nil {
             pendingPartial = text
             if !scheduledPartial {
@@ -396,6 +408,7 @@ private final class GigaWorkerTransport: @unchecked Sendable {
         sampleCount = 0
         let completion = finished
         finished = nil
+        readyCallback = nil
         if case .failure = result {
             pendingPartial = nil
             update = nil
