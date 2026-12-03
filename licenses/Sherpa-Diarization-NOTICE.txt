@@ -1,0 +1,26 @@
+Optional local speaker diarization downloads the original published files
+directly from the sherpa-onnx GitHub releases. Fari does not include them in
+its application bundle or installer. See SpeakerDiarization.swift for the
+exact assets and verified SHA-256 digests.
+
+sherpa-onnx 2.0.3 — Apache License 2.0.
+https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.3/LICENSE
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.3
+
+ONNX Runtime — MIT, Microsoft Corporation and contributors.
+https://github.com/microsoft/onnxruntime/blob/main/LICENSE
+https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt
+
+pyannote/segmentation-3.0 — MIT, copyright (c) 2022 CNRS.
+Fari downloads the sherpa-onnx ONNX export quantized to INT8. The MIT
+license included with the downloaded archive is retained as LICENSE-pyannote.txt.
+https://huggingface.co/pyannote/segmentation-3.0
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models
+
+3D-Speaker CAM++ Chinese/English Advanced — Apache License 2.0.
+The original model is published by iic on ModelScope. Fari downloads the
+unmodified ONNX export published by sherpa-onnx.
+https://modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced
+https://github.com/modelscope/3D-Speaker
+https://www.apache.org/licenses/LICENSE-2.0
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models

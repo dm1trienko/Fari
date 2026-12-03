@@ -6,6 +6,20 @@ enum HistorySource: String, CaseIterable, Hashable, Sendable {
     case dictation, file, cli, mcp
 }
 
+struct TranscriptSegment: Codable, Hashable, Sendable {
+    let start: TimeInterval
+    let end: TimeInterval
+    let text: String
+    let speaker: Int?
+
+    init(start: TimeInterval, end: TimeInterval, text: String, speaker: Int? = nil) {
+        self.start = start
+        self.end = end
+        self.text = text
+        self.speaker = speaker
+    }
+}
+
 struct TranscriptEntry: Identifiable, Hashable, Sendable {
     let id: UUID
     let timestamp: Date
@@ -13,6 +27,24 @@ struct TranscriptEntry: Identifiable, Hashable, Sendable {
     let modelID: String
     let displayName: String?
     let text: String
+    let styledText: String?
+    let styleName: String?
+    let hasTimecodes: Bool
+
+    init(id: UUID, timestamp: Date, source: HistorySource, modelID: String, displayName: String?, text: String,
+         styledText: String? = nil, styleName: String? = nil, hasTimecodes: Bool = false) {
+        self.id = id
+        self.timestamp = timestamp
+        self.source = source
+        self.modelID = modelID
+        self.displayName = displayName
+        self.text = text
+        self.styledText = styledText
+        self.styleName = styleName
+        self.hasTimecodes = hasTimecodes
+    }
+
+    func text(preferStyled: Bool) -> String { preferStyled ? (styledText ?? text) : text }
 }
 
 struct TranscriptSummary: Identifiable, Hashable, Sendable {
@@ -56,6 +88,83 @@ struct TranscriptHistory: Sendable {
     func completeLiveDraft(id: UUID, text: String, modelID: String, at timestamp: Date) throws {
         _ = try append(text: text, source: .dictation, modelID: modelID, displayName: nil,
                        id: id, at: timestamp, clearingLiveDraft: true)
+    }
+
+    func saveStyle(id: UUID, text: String, styleName: String) throws {
+        let name = styleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            throw HistoryError("Для сохранения нужны обработанный текст и название стиля.")
+        }
+        let db = try HistoryDatabase(url: url)
+        let changed = try db.transaction {
+            let update = try db.prepare("""
+                UPDATE transcripts SET styled_text = ?1, style_name = ?2
+                WHERE id = ?3 AND (styled_text IS NOT ?1 OR style_name IS NOT ?2)
+                """)
+            try update.bind(text, at: 1)
+            try update.bind(name, at: 2)
+            try update.bind(id.uuidString.lowercased(), at: 3)
+            try Task.checkCancellation()
+            try update.finish()
+            if db.changes > 0 { return true }
+            let exists = try db.prepare("SELECT 1 FROM transcripts WHERE id = ?")
+            try exists.bind(id.uuidString.lowercased(), at: 1)
+            guard try exists.next() else { throw HistoryError("Этой расшифровки больше нет в истории.") }
+            return false
+        }
+        if changed { notify() }
+    }
+
+    func hasTimecodes(id: UUID) throws -> Bool {
+        let db = try HistoryDatabase(url: url)
+        let statement = try db.prepare("SELECT 1 FROM transcripts WHERE id = ? AND timecodes IS NOT NULL")
+        try statement.bind(id.uuidString.lowercased(), at: 1)
+        return try statement.next()
+    }
+
+    func timecodes(id: UUID) throws -> [TranscriptSegment] {
+        let db = try HistoryDatabase(url: url)
+        let statement = try db.prepare("SELECT timecodes FROM transcripts WHERE id = ?")
+        try statement.bind(id.uuidString.lowercased(), at: 1)
+        guard try statement.next(), let data = statement.data(0) else { return [] }
+        return try JSONDecoder().decode([TranscriptSegment].self, from: data)
+    }
+
+    func saveTimecodes(id: UUID, sourceText: String, segments: [TranscriptSegment], identifyingSpeakers: Bool = false) throws {
+        guard !segments.isEmpty else { throw HistoryError("Не удалось найти речь с таймкодами.") }
+        if identifyingSpeakers && !segments.contains(where: { $0.speaker != nil }) {
+            throw HistoryError("Не удалось уверенно определить говорящих в этой записи.")
+        }
+        var previousEnd: TimeInterval = 0
+        for segment in segments {
+            guard segment.start.isFinite, segment.end.isFinite, segment.start >= previousEnd, segment.end > segment.start,
+                  segment.speaker.map({ $0 > 0 }) ?? true,
+                  segment.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+                throw HistoryError("В таймкодах есть неверный интервал или пустая реплика.")
+            }
+            previousEnd = segment.end
+        }
+        let data = try JSONEncoder().encode(segments)
+        let db = try HistoryDatabase(url: url)
+        let changed = try db.transaction {
+            let update = try db.prepare("""
+                UPDATE transcripts SET timecodes = ?1 WHERE id = ?2 AND source = 'file' AND text = ?3
+                  AND (timecodes IS NULL OR (?4 AND timecodes IS NOT ?1))
+                """)
+            try update.bind(data, at: 1)
+            try update.bind(id.uuidString.lowercased(), at: 2)
+            try update.bind(sourceText, at: 3)
+            try update.bind(Int64(identifyingSpeakers ? 1 : 0), at: 4)
+            try Task.checkCancellation()
+            try update.finish()
+            if db.changes > 0 { return true }
+            let existing = try db.prepare("SELECT 1 FROM transcripts WHERE id = ? AND source = 'file' AND text = ? AND timecodes IS NOT NULL")
+            try existing.bind(id.uuidString.lowercased(), at: 1)
+            try existing.bind(sourceText, at: 2)
+            guard try existing.next() else { throw HistoryError("Исходная расшифровка изменилась или удалена.") }
+            return false
+        }
+        if changed { notify() }
     }
 
     private func append(text: String, source: HistorySource, modelID: String, displayName: String?,
@@ -152,7 +261,7 @@ struct TranscriptHistory: Sendable {
         if !query.isEmpty { predicates.append(Self.searchPredicate) }
         if before != nil { predicates.append("(timestamp, id) < (?, ?)") }
         let whereClause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
-        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, substr(text, 1, 180) FROM transcripts" +
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, substr(COALESCE(styled_text, text), 1, 180) FROM transcripts" +
                                        whereClause + " ORDER BY timestamp DESC, id DESC LIMIT ?")
         var parameter: Int32 = 1
         if !query.isEmpty { try statement.bind(query, at: parameter); parameter += 1 }
@@ -164,7 +273,7 @@ struct TranscriptHistory: Sendable {
         try statement.bind(Int64(min(200, max(0, limit))), at: parameter)
         var rows = [TranscriptSummary]()
         while try statement.next() {
-            let row = try statement.entry()
+            let row = try statement.entry(includingStyle: false)
             rows.append(TranscriptSummary(id: row.id, timestamp: row.timestamp, source: row.source, modelID: row.modelID,
                                           displayName: row.displayName, preview: row.text))
         }
@@ -174,7 +283,7 @@ struct TranscriptHistory: Sendable {
     func list(query: String = "", limit: Int = 50, offset: Int = 0) throws -> [TranscriptEntry] {
         let db = try HistoryDatabase(url: url)
         let filter = query.isEmpty ? "" : " WHERE " + Self.searchPredicate
-        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text FROM transcripts" +
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text, styled_text, style_name, timecodes IS NOT NULL FROM transcripts" +
                                        filter + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")
         if !query.isEmpty { try statement.bind(query, at: 1) }
         let first: Int32 = query.isEmpty ? 1 : 2
@@ -188,7 +297,7 @@ struct TranscriptHistory: Sendable {
     func fetch(id: UUID) throws -> TranscriptEntry? { try fetch(id: id, in: HistoryDatabase(url: url)) }
 
     private func fetch(id: UUID, in db: HistoryDatabase) throws -> TranscriptEntry? {
-        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text FROM transcripts WHERE id = ?")
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text, styled_text, style_name, timecodes IS NOT NULL FROM transcripts WHERE id = ?")
         try statement.bind(id.uuidString.lowercased(), at: 1)
         return try statement.next() ? statement.entry() : nil
     }
@@ -206,7 +315,7 @@ struct TranscriptHistory: Sendable {
 
     // SQLite's built-in NOCASE compares ASCII only. fari_contains performs a literal Unicode search,
     // so percent signs, underscores and backslashes have their ordinary meanings.
-    private static let searchPredicate = "(fari_contains(text, ?1) OR fari_contains(display_name, ?1))"
+    private static let searchPredicate = "(fari_contains(text, ?1) OR fari_contains(styled_text, ?1) OR fari_contains(display_name, ?1))"
 
     private static func basename(_ value: String?) -> String? {
         guard var value, !value.isEmpty else { return nil }
@@ -253,6 +362,7 @@ private final class HistoryDatabase {
         let version = try schemaVersion()
         if version == 0 { try initializeSchema() }
         else if version != 1 { throw HistoryError("Эта история создана более новой версией Fari.") }
+        try ensureOptionalColumns()
         try execute("PRAGMA synchronous=FULL")
         try execute("PRAGMA secure_delete=ON")
     }
@@ -297,11 +407,32 @@ private final class HistoryDatabase {
                     source TEXT NOT NULL,
                     model_id TEXT NOT NULL,
                     display_name TEXT,
-                    text TEXT NOT NULL
+                    text TEXT NOT NULL,
+                    styled_text TEXT,
+                    style_name TEXT,
+                    timecodes BLOB
                 );
                 CREATE INDEX transcripts_chronological ON transcripts(timestamp DESC, id DESC);
                 PRAGMA user_version=1;
                 """)
+        }
+    }
+
+    // These optional columns are additive. Older Fari versions sharing this database still
+    // understand schema 1 and read or insert the original text using explicit column names.
+    private func ensureOptionalColumns() throws {
+        func columns() throws -> Set<String> {
+            let query = try prepare("SELECT name FROM pragma_table_info('transcripts') WHERE name IN ('styled_text', 'style_name', 'timecodes')")
+            var found = Set<String>()
+            while try query.next() { if let name = query.string(0) { found.insert(name) } }
+            return found
+        }
+        guard try columns().count < 3 else { return }
+        try transaction {
+            let found = try columns()
+            if !found.contains("styled_text") { try execute("ALTER TABLE transcripts ADD COLUMN styled_text TEXT") }
+            if !found.contains("style_name") { try execute("ALTER TABLE transcripts ADD COLUMN style_name TEXT") }
+            if !found.contains("timecodes") { try execute("ALTER TABLE transcripts ADD COLUMN timecodes BLOB") }
         }
     }
 
@@ -380,6 +511,15 @@ private final class HistoryStatement {
         guard size <= Int(Int32.max) else { throw HistoryError("Текст слишком велик для SQLite.") }
         try text.withCString { try database.check(sqlite3_bind_text(handle, index, $0, Int32(size), transientText)) }
     }
+    func bind(_ data: Data, at index: Int32) throws {
+        try data.withUnsafeBytes { bytes in
+            try database.check(sqlite3_bind_blob64(handle, index, bytes.baseAddress, UInt64(bytes.count), transientText))
+        }
+    }
+    func data(_ index: Int32) -> Data? {
+        guard let bytes = sqlite3_column_blob(handle, index) else { return nil }
+        return Data(bytes: bytes, count: Int(sqlite3_column_bytes(handle, index)))
+    }
     func bind(_ value: Double, at index: Int32) throws { try database.check(sqlite3_bind_double(handle, index, value)) }
     func bind(_ value: Int64, at index: Int32) throws { try database.check(sqlite3_bind_int64(handle, index, value)) }
     func next() throws -> Bool {
@@ -393,11 +533,13 @@ private final class HistoryStatement {
         guard try !next() else { throw HistoryError("Неожиданный результат операции с историей.") }
     }
 
-    func entry() throws -> TranscriptEntry {
+    func entry(includingStyle: Bool = true) throws -> TranscriptEntry {
         guard let id = string(0).flatMap(UUID.init(uuidString:)), let code = string(2), let source = HistorySource(rawValue: code),
               let modelID = string(3), let text = string(5) else { throw HistoryError("Повреждена запись истории.") }
         return TranscriptEntry(id: id, timestamp: Date(timeIntervalSince1970: sqlite3_column_double(handle, 1)),
-                               source: source, modelID: modelID, displayName: string(4), text: text)
+                               source: source, modelID: modelID, displayName: string(4), text: text,
+                               styledText: includingStyle ? string(6) : nil, styleName: includingStyle ? string(7) : nil,
+                               hasTimecodes: includingStyle && sqlite3_column_int(handle, 8) != 0)
     }
     func string(_ index: Int32) -> String? {
         guard sqlite3_column_type(handle, index) != SQLITE_NULL, let pointer = sqlite3_column_text(handle, index) else { return nil }

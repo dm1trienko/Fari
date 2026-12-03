@@ -59,19 +59,36 @@ struct QueueJobList: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var owner: QueueJobList
         private var ids: [UUID] = []
+        private var selectedIDs: Set<UUID>
+        private var pendingSelections: [Set<UUID>] = []
         private var updating = false
-        init(owner: QueueJobList) { self.owner = owner }
+        init(owner: QueueJobList) {
+            self.owner = owner
+            selectedIDs = owner.selection
+        }
 
         fileprivate func update(_ next: QueueJobList, table: QueueTable) {
             updating = true
             defer { updating = false }
+            // Progress renders can carry old selection bindings or acknowledge an earlier click.
+            if next.selection != owner.selection {
+                if let acknowledged = pendingSelections.lastIndex(of: next.selection) {
+                    pendingSelections.removeSubrange(...acknowledged)
+                } else {
+                    pendingSelections.removeAll()
+                    selectedIDs = next.selection
+                }
+            }
             owner = next
             let current = next.jobs.map(\.id)
             if current != ids {
+                let available = Set(current)
+                selectedIDs.formIntersection(available)
+                pendingSelections = pendingSelections.map { $0.intersection(available) }
                 ids = current
                 table.reloadData()
             }
-            let desired = IndexSet(ids.indices.filter { next.selection.contains(ids[$0]) })
+            let desired = IndexSet(ids.indices.filter { selectedIDs.contains(ids[$0]) })
             if table.selectedRowIndexes != desired {
                 table.selectRowIndexes(desired, byExtendingSelection: false)
             }
@@ -79,7 +96,6 @@ struct QueueJobList: NSViewRepresentable {
                 guard index >= 0, index < next.jobs.count else { return }
                 if let row = row as? QueueRow {
                     row.accent = next.accent
-                    row.needsDisplay = true
                 }
                 if row.numberOfColumns > 0, let cell = row.view(atColumn: 0) as? QueueCell {
                     self.configure(cell, index: index)
@@ -118,9 +134,13 @@ struct QueueJobList: NSViewRepresentable {
             guard !updating, let table = notification.object as? NSTableView else { return }
             let indexes = table.selectedRowIndexes.filter { ids.indices.contains($0) }
             let chosen = Set(indexes.map { ids[$0] })
+            guard chosen != selectedIDs else { return }
             let clicked = table.clickedRow
-            let added = indexes.filter { !owner.selection.contains(ids[$0]) }
+            let added = indexes.filter { !selectedIDs.contains(ids[$0]) }
             let primary = indexes.contains(clicked) ? clicked : added.last ?? indexes.last
+            selectedIDs = chosen
+            pendingSelections.append(chosen)
+            if pendingSelections.count > 16 { pendingSelections.removeFirst() }
             owner.onSelect(chosen, primary.map { ids[$0] })
         }
 
@@ -136,11 +156,16 @@ private final class QueueTable: NSTableView {
     var removeSelection: (() -> Void)?
     var openRow: ((Int) -> Void)?
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let target = row(at: convert(event.locationInWindow, from: nil))
-        if modifiers.isEmpty, numberOfSelectedRows > 1, target >= 0, isRowSelected(target) {
-            selectRowIndexes([target], byExtendingSelection: false)
+        if modifiers.isEmpty, target >= 0 {
+            window?.makeFirstResponder(self)
+            if selectedRowIndexes != IndexSet(integer: target) {
+                selectRowIndexes([target], byExtendingSelection: false)
+            }
         }
         super.mouseDown(with: event)
         if modifiers.isEmpty, target >= 0, isRowSelected(target) { openRow?(target) }
@@ -178,8 +203,11 @@ private final class QueueTable: NSTableView {
 }
 
 private final class QueueRow: NSTableRowView {
-    var accent = NSColor.controlAccentColor
+    var accent = NSColor.controlAccentColor {
+        didSet { if oldValue != accent { needsDisplay = true } }
+    }
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override var isSelected: Bool {
         didSet { if numberOfColumns > 0 { (view(atColumn: 0) as? QueueCell)?.setSelected(isSelected) } }
@@ -206,6 +234,8 @@ private final class QueueCell: NSTableCellView {
     private var tracking: NSTrackingArea?
     private var selected = false
     private var hovering = false
+    private var symbolName: String?
+    private var jobID: UUID?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -227,6 +257,7 @@ private final class QueueCell: NSTableCellView {
         cross.bezelStyle = .inline
         cross.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)
         cross.contentTintColor = .secondaryLabelColor
+        cross.isHidden = true
         cross.target = self
         cross.action = #selector(removeRow)
         cross.setButtonType(.momentaryPushIn)
@@ -245,19 +276,38 @@ private final class QueueCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("QueueCell is created programmatically") }
 
     func update(name filename: String, status detail: String, symbol systemName: String, color: NSColor, deleting: Bool, id: UUID) {
-        name.stringValue = filename
-        status.stringValue = deleting ? "Удаление…" : detail
-        symbol.image = NSImage(systemSymbolName: systemName, accessibilityDescription: nil)
-        symbol.contentTintColor = color
-        cross.isEnabled = !deleting
-        cross.toolTip = "Убрать из очереди"
-        cross.setAccessibilityLabel("Убрать " + filename + " из очереди")
-        cross.setAccessibilityIdentifier("fari.remove." + id.uuidString)
-        toolTip = filename
+        if name.stringValue != filename { name.stringValue = filename }
+        let statusText = deleting ? "Удаление…" : detail
+        if status.stringValue != statusText { status.stringValue = statusText }
+        if symbolName != systemName {
+            symbolName = systemName
+            symbol.image = NSImage(systemSymbolName: systemName, accessibilityDescription: nil)
+        }
+        if symbol.contentTintColor != color { symbol.contentTintColor = color }
+        if cross.isEnabled == deleting { cross.isEnabled = !deleting }
+        if jobID != id || toolTip != filename {
+            jobID = id
+            toolTip = filename
+            cross.toolTip = "Убрать из очереди"
+            cross.setAccessibilityLabel("Убрать " + filename + " из очереди")
+            cross.setAccessibilityIdentifier("fari.remove." + id.uuidString)
+        }
     }
 
-    func setSelected(_ value: Bool) { selected = value; updateCross() }
+    func setSelected(_ value: Bool) {
+        guard selected != value else { return }
+        selected = value
+        updateCross()
+    }
     @objc private func removeRow() { remove?() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Labels and icons are parts of the row. The remove button keeps its own mouse handling.
+        guard let hit = super.hitTest(point) else { return nil }
+        return hit === cross || hit.isDescendant(of: cross) ? cross : self
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

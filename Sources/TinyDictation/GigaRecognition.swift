@@ -8,7 +8,7 @@ final class GigaSession {
     private let worker: GigaWorkerTransport
 
     convenience init(model: SpeechModel, mode: Mode = .live,
-                     ready: @escaping () -> Void = {},
+                     ready: @escaping () -> Void = {}, timedWords: (([RecognitionWord]) -> Void)? = nil,
                      update: @escaping (String) -> Void, finished: @escaping (Result<String, Error>) -> Void) throws {
         guard model != .tiny, FileManager.default.fileExists(atPath: GigaPaths.root.path) else {
             throw GigaWorkerError("Установи модель и среду Giga в настройках Fari.")
@@ -24,24 +24,21 @@ final class GigaSession {
         }
         self.init(executable: GigaPaths.python,
                   arguments: ["-u", GigaPaths.worker.path, "--model-dir", GigaPaths.modelDirectory(model).path,
-                              "--mode", mode.rawValue, "--language", "auto", "--owner-pid", String(getpid())],
+                              "--mode", mode.rawValue, "--language", "auto", "--owner-pid", String(getpid())] + (timedWords == nil ? [] : ["--word-timestamps"]),
                   modelLock: modelLock,
-                  ready: ready,
+                  ready: ready, timedWords: timedWords,
                   update: update, finished: finished)
     }
 
     init(executable: URL, arguments: [String], modelLock: GigaModelFileLock? = nil,
-         ready: @escaping () -> Void = {}, update: @escaping (String) -> Void,
+         ready: @escaping () -> Void = {}, timedWords: (([RecognitionWord]) -> Void)? = nil, update: @escaping (String) -> Void,
          finished: @escaping (Result<String, Error>) -> Void) {
         worker = GigaWorkerTransport(executable: executable, arguments: arguments, modelLock: modelLock,
-                                     ready: ready, update: update, finished: finished)
+                                     ready: ready, timedWords: timedWords, update: update, finished: finished)
         worker.start()
     }
 
-    /// The microphone never waits for Python or pipe space. A persistently stalled worker reports an error.
-    func push(_ samples: [Float]) { worker.offerLive(samples) }
-
-    /// For background file decoding only. Bounded buffering preserves every sample and supports long files.
+    /// Background producers apply backpressure to preserve the entire recording.
     func pushFile(_ samples: [Float]) throws { try worker.offerFile(samples) }
 
     /// Flushes all accepted audio before sending EOF. The result arrives through the finished callback.
@@ -89,11 +86,13 @@ private final class GigaWorkerTransport: @unchecked Sendable {
     private var childExited = false
     private var pendingPartial: String?
     private var scheduledPartial = false
+    private let timedWords: (([RecognitionWord]) -> Void)?
     private var readyCallback: (() -> Void)?
     private var update: ((String) -> Void)?
     private var finished: ((Result<String, Error>) -> Void)?
 
     init(executable: URL, arguments: [String], modelLock: GigaModelFileLock?, ready: @escaping () -> Void,
+         timedWords: (([RecognitionWord]) -> Void)?,
          update: @escaping (String) -> Void,
          finished: @escaping (Result<String, Error>) -> Void) {
         process.executableURL = executable
@@ -107,6 +106,7 @@ private final class GigaWorkerTransport: @unchecked Sendable {
         environment["HF_HUB_OFFLINE"] = "1"
         process.environment = environment
         self.modelLock = modelLock
+        self.timedWords = timedWords
         self.readyCallback = ready
         self.update = update
         self.finished = finished
@@ -162,20 +162,6 @@ private final class GigaWorkerTransport: @unchecked Sendable {
         recordedExit = true
         modelLock = nil
         processLifetime.leave()
-    }
-
-    func offerLive(_ samples: [Float]) {
-        guard !samples.isEmpty else { return }
-        lock.lock()
-        guard outcome == nil, !closingInput else { lock.unlock(); return }
-        // One minute of cold-start headroom; streaming audio should drain at least as fast as real time.
-        guard samples.count <= 960_000 - sampleCount else {
-            lock.unlock()
-            complete(.failure(GigaWorkerError("Распознавание Giga не успевает за микрофоном. Попробуй более короткую запись.")))
-            return
-        }
-        enqueueLocked(samples)
-        lock.unlock()
     }
 
     func offerFile(_ samples: [Float]) throws {
@@ -332,6 +318,19 @@ private final class GigaWorkerTransport: @unchecked Sendable {
         }
         if let message = event["error"] as? String {
             complete(.failure(Self.diagnostic(message)))
+            return
+        }
+        if event["words"] != nil {
+            struct WordPacket: Decodable { let words: [RecognitionWord] }
+            guard let timedWords, let packet = try? JSONDecoder().decode(WordPacket.self, from: line) else {
+                complete(.failure(GigaWorkerError("Не удалось прочитать временные границы слов Giga.")))
+                return
+            }
+            lock.withLock {
+                guard outcome == nil else { return }
+                lastActivity = ProcessInfo.processInfo.systemUptime
+                callbacks.async { timedWords(packet.words) }
+            }
             return
         }
         guard event["ready"] as? Bool == true || event["partial"] is String || event["final"] is String else {

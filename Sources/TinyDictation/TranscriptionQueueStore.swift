@@ -38,11 +38,41 @@ private struct QueueError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+fileprivate struct QueueFileRevision: Codable, Equatable, Sendable {
+    let identity: String
+    let size: Int64
+    let modifiedSeconds: Int
+    let modifiedNanoseconds: Int
+
+    init?(_ url: URL) {
+        var attributes = stat()
+        guard stat(url.path, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG else { return nil }
+        identity = "\(attributes.st_dev):\(attributes.st_ino)"
+        size = attributes.st_size
+        modifiedSeconds = attributes.st_mtimespec.tv_sec
+        modifiedNanoseconds = attributes.st_mtimespec.tv_nsec
+    }
+
+    var modificationDate: Date {
+        Date(timeIntervalSince1970: Double(modifiedSeconds) + Double(modifiedNanoseconds) / 1_000_000_000)
+    }
+}
+
+struct QueueTimecodeInput: Sendable {
+    let id: UUID
+    let file: URL
+    let model: SpeechModel
+    fileprivate let sourceText: String
+    fileprivate let identifyingSpeakers: Bool
+    fileprivate let revision: QueueFileRevision
+}
+
 private struct StoredJob: Codable {
     let id: UUID
     var url: URL
     var bookmark: Data?
     var identity: String?
+    var recognizedRevision: QueueFileRevision?
     let modelID: String
     let enqueuedAt: Date
     var status: QueueJobStatus
@@ -159,27 +189,80 @@ final class TranscriptionQueueStore: @unchecked Sendable {
 
     func resolveFile(for job: TranscriptionJob) throws -> URL {
         try withState { state, changed in
-            let i = try Self.index(job.id, in: state), saved = state.jobs[i]
-            var candidates: [URL] = []
-            var stale = false
-            if let bookmark = saved.bookmark,
-               let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
-                                       relativeTo: nil, bookmarkDataIsStale: &stale) { candidates.append(resolved) }
-            candidates.append(saved.url)
-            guard let url = candidates.first(where: { url in
-                guard FileManager.default.isReadableFile(atPath: url.path), let id = Self.identity(url) else { return false }
-                return saved.identity == nil || saved.identity == id
-            }) else { throw QueueError("Исходный файл недоступен. Подключи диск или укажи его новое расположение.") }
-            if url != saved.url || stale || saved.identity == nil {
-                state.jobs[i].url = url
-                state.jobs[i].bookmark = Self.bookmark(url)
-                state.jobs[i].identity = Self.identity(url)
+            let i = try Self.index(job.id, in: state)
+            let (url, revision) = try Self.resolve(&state.jobs[i], changed: &changed)
+            if state.jobs[i].status == .running, state.jobs[i].recognizedRevision != revision {
+                state.jobs[i].recognizedRevision = revision
                 changed = true
             }
             return url
         }
     }
 
+    func prepareTimecodes(id: UUID, identifyingSpeakers: Bool = false) throws -> QueueTimecodeInput? {
+        try withState { state, changed in
+            let i = try Self.index(id, in: state), job = state.jobs[i]
+            guard job.status == .done, job.pendingText == nil, let entry = try history.fetch(id: id), entry.source == .file,
+                  let model = SpeechModel(rawValue: job.modelID), entry.modelID == job.modelID else {
+                throw QueueError("Для таймкодов нужна сохраненная расшифровка файла.")
+            }
+            if entry.hasTimecodes {
+                if !identifyingSpeakers { return nil }
+                if try history.timecodes(id: id).contains(where: { $0.speaker != nil }) { return nil }
+            }
+            let (file, revision) = try Self.resolve(&state.jobs[i], changed: &changed)
+            if let original = job.recognizedRevision {
+                guard original == revision else { throw Self.changedFile }
+            } else {
+                // Older jobs recorded the inode and enqueue time, but no size or modification time.
+                guard job.identity == revision.identity, revision.modificationDate <= job.enqueuedAt else { throw Self.changedFile }
+                state.jobs[i].recognizedRevision = revision
+                changed = true
+            }
+            return QueueTimecodeInput(id: id, file: file, model: model, sourceText: entry.text,
+                                      identifyingSpeakers: identifyingSpeakers, revision: revision)
+        }
+    }
+
+    func saveTimecodes(_ segments: [TranscriptSegment], for input: QueueTimecodeInput) throws {
+        try withState { state, changed in
+            let i = try Self.index(input.id, in: state)
+            let (_, current) = try Self.resolve(&state.jobs[i], changed: &changed)
+            guard state.jobs[i].status == .done, state.jobs[i].recognizedRevision == input.revision,
+                  current == input.revision, QueueFileRevision(input.file) == input.revision else { throw Self.changedFile }
+            try Task.checkCancellation()
+            try history.saveTimecodes(id: input.id, sourceText: input.sourceText, segments: segments,
+                                     identifyingSpeakers: input.identifyingSpeakers)
+        }
+    }
+
+    private static var changedFile: QueueError {
+        QueueError("Исходный файл изменился. Добавь его заново, чтобы расшифровать текущую версию.")
+    }
+
+    private static func resolve(_ job: inout StoredJob, changed: inout Bool) throws -> (URL, QueueFileRevision) {
+        var candidates: [URL] = []
+        var stale = false
+        if let bookmark = job.bookmark,
+           let relocated = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                    relativeTo: nil, bookmarkDataIsStale: &stale) { candidates.append(relocated) }
+        candidates.append(job.url)
+        for url in candidates {
+            guard FileManager.default.isReadableFile(atPath: url.path), let revision = QueueFileRevision(url),
+                  job.identity == nil || job.identity == revision.identity else { continue }
+            if url != job.url || stale || job.identity == nil {
+                job.url = url
+                job.bookmark = Self.bookmark(url)
+                job.identity = revision.identity
+                changed = true
+            }
+            return (url, revision)
+        }
+        if FileManager.default.fileExists(atPath: job.url.path), let current = QueueFileRevision(job.url),
+           let old = job.identity, current.identity != old { throw changedFile }
+        let hint = job.status == .done ? "Подключи диск или верни его на прежнее место." : "Подключи диск или выбери новое расположение файла."
+        throw QueueError("Исходный файл недоступен. " + hint)
+    }
     func interrupt(id: UUID) throws {
         try withState { state, changed in
             let i = try Self.index(id, in: state)
@@ -222,6 +305,7 @@ final class TranscriptionQueueStore: @unchecked Sendable {
                 guard url.isFileURL else { throw QueueError("Выбери файл на Mac.") }
                 state.jobs[i].url = url.standardizedFileURL
                 state.jobs[i].identity = Self.identity(url)
+                state.jobs[i].recognizedRevision = nil
                 state.jobs[i].bookmark = Self.bookmark(url)
             }
             state.jobs[i].status = .waiting; state.jobs[i].error = nil; changed = true
@@ -254,16 +338,16 @@ final class TranscriptionQueueStore: @unchecked Sendable {
         } afterSave: { if cleared { try? QueueReceipt.forget(id, in: history.url) } }
     }
 
-    func transcript(id: UUID) throws -> String? {
+    func transcript(id: UUID, preferStyled: Bool = false) throws -> String? {
         try withState { state, _ in
             let job = state.jobs[try Self.index(id, in: state)]
             guard job.status == .done else { return nil }
             if let pending = job.pendingText {
-                if let entry = try? history.fetch(id: id) { return entry.text }
+                if let entry = try? history.fetch(id: id) { return entry.text(preferStyled: preferStyled) }
                 if (try? QueueReceipt.wasSaved(id, in: history.url)) == true { return nil }
                 return pending
             }
-            return try history.fetch(id: id)?.text
+            return try history.fetch(id: id)?.text(preferStyled: preferStyled)
         }
     }
 
@@ -334,9 +418,7 @@ final class TranscriptionQueueStore: @unchecked Sendable {
     }
 
     private static func identity(_ url: URL) -> String? {
-        var info = stat()
-        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return "\(info.st_dev):\(info.st_ino)"
+        QueueFileRevision(url)?.identity
     }
 
     private func withState<T>(_ body: (inout StoredQueue, inout Bool) throws -> T,

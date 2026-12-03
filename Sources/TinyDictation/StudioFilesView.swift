@@ -61,6 +61,10 @@ struct StudioFilesView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: state.fileQueue.map(\.id), initial: true) { reconcileSelection() }
         .task(id: selected.map(OverviewKey.init)) { await presentation.loadOverview(selected) }
+        .task(id: selected?.historyID) { await presentation.loadTimecodeStatus(id: selected?.historyID) }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: .fariTranscriptHistoryChanged)) { _ in
+            presentation.refreshTimecodeStatus(id: selected?.historyID)
+        }
         .overlay {
             if dropping && !state.fileQueue.isEmpty {
                 RoundedRectangle(cornerRadius: 16).strokeBorder(accent, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
@@ -211,44 +215,63 @@ struct StudioFilesView: View {
                               fraction: job.status == .running ? fraction : nil, completed: job.status == .done, processing: job.status == .running, accent: accent)
                 .id(job.id)
             Divider()
-            if !ownText.isEmpty {
-                QueueTranscriptText(id: job.id, text: ownText, live: job.status == .running)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Text(placeholder(job.status))
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.top, 5)
-            }
-            HStack(spacing: 7) {
-                if !ownText.isEmpty {
-                    Button {
-                        state.onCopyFile()
-                        presentation.didCopy(job.id)
-                    } label: { Label(presentation.copied == job.id ? "Скопировано" : "Скопировать", systemImage: presentation.copied == job.id ? "checkmark" : "doc.on.doc") }
-                    .dictationButton()
-                    if state.fileQueue.count == 1, job.status == .done {
-                        Menu {
-                            Button("Сохранить TXT…", action: state.onExportFile)
-                            ForEach(TranscriptExportFormat.allCases.filter { $0 == .markdown || $0 == .json }) { format in
-                                Button(format.title) { state.onExportQueue(format) }
-                            }
-                        } label: { Label("Экспорт…", systemImage: "square.and.arrow.up") }
-                        .fileMenuStyle()
+            if !ownText.isEmpty, let historyID = job.historyID {
+                StyleTranscriptView(id: historyID, original: ownText, settings: state.styleSettings,
+                                    preferOriginal: state.preferOriginal(job.id)) { text, comparing in
+                    if comparing {
+                        TranscriptChangesView(original: ownText, revised: text)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        Button(action: state.onExportFile) { Label("Экспорт TXT…", systemImage: "square.and.arrow.up") }
-                            .dictationButton()
+                        QueueTranscriptText(id: job.id, text: text, live: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                } else if job.status == .failed || job.status == .cancelled {
-                    Button { state.onRetryFile(job.id) } label: { Label("Повторить", systemImage: "arrow.clockwise") }
-                        .dictationButton()
-                } else if job.status == .running || job.status == .waiting {
-                    Button("Отменить задачу") { state.onCancelQueuedFile(job.id) }.dictationButton()
+                    fileActions(job, text: text)
                 }
-                Spacer(minLength: 0)
+                .id(historyID)
+            } else {
+                if ownText.isEmpty {
+                    Text(placeholder(job.status))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.top, 5)
+                } else {
+                    QueueTranscriptText(id: job.id, text: ownText, live: job.status == .running)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                fileActions(job, text: ownText)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func fileActions(_ job: TranscriptionJob, text: String) -> some View {
+        HStack(spacing: 7) {
+            if !text.isEmpty {
+                Button {
+                    state.onCopyFile(text)
+                    presentation.didCopy(job.id)
+                } label: { Label(presentation.copied == job.id ? "Скопировано" : "Скопировать", systemImage: presentation.copied == job.id ? "checkmark" : "doc.on.doc") }
+                .dictationButton()
+                if state.fileQueue.count == 1, job.status == .done {
+                    Menu {
+                        Button("Сохранить TXT…") { state.onExportFile(text, .text) }
+                        ForEach(TranscriptExportFormat.allCases.filter { $0 == .markdown || $0 == .json }) { format in
+                            Button(format.title) { state.onExportFile(text, format) }
+                        }
+                    } label: { Label("Экспорт…", systemImage: "square.and.arrow.up") }
+                    .fileMenuStyle()
+                } else {
+                    Button { state.onExportFile(text, .text) } label: { Label("Экспорт TXT…", systemImage: "square.and.arrow.up") }
+                        .dictationButton()
+                }
+            } else if job.status == .failed || job.status == .cancelled {
+                Button { state.onRetryFile(job.id) } label: { Label("Повторить", systemImage: "arrow.clockwise") }
+                    .dictationButton()
+            } else if job.status == .running || job.status == .waiting {
+                Button("Отменить задачу") { state.onCancelQueuedFile(job.id) }.dictationButton()
+            }
+            Spacer(minLength: 0)
+        }
     }
 
     @ViewBuilder private func jobActions(_ job: TranscriptionJob) -> some View {
@@ -261,7 +284,12 @@ struct StudioFilesView: View {
                 Button("Выбрать другой файл…") { state.onReplaceQueuedFile(job.id) }
             }
         case .done:
-            EmptyView()
+            if let historyID = job.historyID {
+                Button(presentation.timedID == historyID ? "Открыть таймкоды…" : "Создать таймкоды…") {
+                    state.timecodesTarget = FileTimecodesTarget(id: historyID, filename: job.fileName,
+                                                              queueID: job.id, mediaURL: job.fileURL, store: .shared)
+                }
+            }
         }
         Button("Убрать из очереди") { state.onRemoveQueuedFile(job.id) }
             .disabled(state.removingFileJobs.contains(job.id))
@@ -315,6 +343,23 @@ private final class FilePresentation: ObservableObject {
     @Published var overviewID: UUID?
     private var cache: [OverviewKey: AudioFileOverview] = [:]
     private var copyReset: Task<Void, Never>?
+    @Published private(set) var timedID: UUID?
+    private var timecodeCheck: Task<Void, Never>?
+    private var timecodeReadID: UUID?
+
+    func loadTimecodeStatus(id: UUID?) async {
+        let token = UUID()
+        timecodeReadID = token
+        guard let id else { timedID = nil; return }
+        let found = await Task.detached(priority: .utility) { (try? TranscriptHistory.shared.hasTimecodes(id: id)) == true }.value
+        guard !Task.isCancelled, timecodeReadID == token else { return }
+        timedID = found ? id : nil
+    }
+
+    func refreshTimecodeStatus(id: UUID?) {
+        timecodeCheck?.cancel()
+        timecodeCheck = Task { await loadTimecodeStatus(id: id) }
+    }
 
     func loadOverview(_ job: TranscriptionJob?) async {
         overviewID = job?.id
@@ -372,10 +417,19 @@ private struct QueueTranscriptText: NSViewRepresentable {
             scroll.contentView.bounds.maxY >= view.bounds.maxY - 5
         let oldSelection = view.selectedRange()
         let origin = scroll.contentView.bounds.origin
-        view.string = text
+        let next = text as NSString
+        if live, !newFile, let storage = view.textStorage {
+            // Recognition revises the tail. Keep the existing layout for the rest of a long recording.
+            let previous = cache.previous as NSString
+            let prefix = (previous.commonPrefix(with: text, options: .literal) as NSString).length
+            storage.replaceCharacters(in: NSRange(location: prefix, length: previous.length - prefix),
+                                      with: next.substring(from: prefix))
+        } else {
+            view.string = text
+        }
         cache.id = id
         cache.previous = text
-        let length = (text as NSString).length
+        let length = next.length
         if newFile { scroll.contentView.scroll(to: .zero) }
         else if followTail { view.scrollRangeToVisible(NSRange(location: length, length: 0)) }
         else {

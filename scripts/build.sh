@@ -133,6 +133,7 @@ fi
 /usr/bin/install -m 644 .build/vendor/source/LICENSE "$content/Resources/tinyASR-LICENSE.txt"
 /usr/bin/install -m 644 TinyASR-NOTICE.txt "$content/Resources/TinyASR-NOTICE.txt"
 /usr/bin/install -m 644 licenses/Silero-VAD-MIT.txt licenses/Rust-stdlib-COPYRIGHT.html "$content/Resources/"
+/usr/bin/install -m 644 licenses/Sherpa-Diarization-NOTICE.txt "$content/Resources/"
 /usr/bin/install -m 644 "$ffmpeg_tools/FFmpeg-LGPL-2.1.txt" licenses/FFmpeg-NOTICE.txt "$content/Resources/"
 
 mkdir -p "$content/Resources/Giga" "$content/Resources/Runtime"

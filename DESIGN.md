@@ -18,6 +18,10 @@ Source and model pickers in the header are available on all three pages. The sta
 
 The history tab shows completed transcripts from dictation, files and MCP. A searchable list opens the full text with its date, source and model. Audio stays outside the history database.
 
+## Text styles
+
+Text styles are optional. The dictation settings open a sheet with the current style, personal rules and the local editor download. While the editor is working, the recording panel keeps the recognized words visible and offers immediate insertion of the original. File and history details keep the original and the latest styled text together. Copy and export follow the version the user is viewing.
+
 ## Insertion
 
 The destination is captured on key down. If focus moves before insertion or Accessibility becomes unavailable, the text is copied and the overlay says so. The utility retains the last dictation in memory for manual copying. After a successful paste it restores the prior clipboard when the user has left it alone.

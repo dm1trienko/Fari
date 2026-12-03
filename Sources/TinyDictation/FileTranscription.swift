@@ -56,19 +56,20 @@ final class FileTranscription {
 
     deinit { active?.cancel() }
 
-    nonisolated private static func recognize(file: URL, resources: URL, model: SpeechModel, job: MediaAudioCancellation,
-                                              progress: (Double?, String) -> Void) throws -> String {
+    nonisolated static func recognize(file: URL, resources: URL, model: SpeechModel, job: MediaAudioCancellation,
+                                      timeline: TranscriptTimeline? = nil, progress: (Double?, String) -> Void) throws -> String {
         let decoder = try MediaAudioDecoder(file: file, cancellation: job)
         try job.check()
 
         let text: String
+        let duration: TimeInterval
         if model == .tiny {
-            let session = try TinyModel(resources: resources).start()
-            try stream(decoder, push: session.push, partial: { session.transcript.text }, progress: progress)
+            let session = try TinyModel(resources: resources).start(committedWords: timeline.map { $0.append })
+            duration = try stream(decoder, push: session.push, partial: { timeline == nil ? session.transcript.text : "" }, progress: progress)
             text = session.finish()
         } else {
             let output = GigaFileOutput()
-            let session = try GigaSession(model: model, mode: .file,
+            let session = try GigaSession(model: model, mode: .file, timedWords: timeline.map { $0.append },
                                           update: output.update, finished: output.finish)
             defer {
                 session.cancel()
@@ -76,10 +77,11 @@ final class FileTranscription {
             }
             let token = try job.register { session.cancel() }
             defer { job.unregister(token) }
-            try stream(decoder, push: session.pushFile, partial: { output.partial }, progress: progress)
+            duration = try stream(decoder, push: session.pushFile, partial: { output.partial }, progress: progress)
             session.finish()
             text = try output.wait(job: job) { progress(decoder.duration == nil ? nil : 0.99, $0) }
         }
+        timeline?.setDuration(duration)
         try job.check()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw FileError.noSpeech }
@@ -88,10 +90,12 @@ final class FileTranscription {
 
     nonisolated private static func stream(_ decoder: MediaAudioDecoder,
                                            push: ([Float]) throws -> Void, partial: () -> String,
-                                           progress: (Double?, String) -> Void) throws {
+                                           progress: (Double?, String) -> Void) throws -> TimeInterval {
+        var duration: TimeInterval = 0
         var lastUpdate = ProcessInfo.processInfo.systemUptime
         try decoder.stream { samples, elapsed in
             try push(samples)
+            duration = elapsed
             let now = ProcessInfo.processInfo.systemUptime
             if now - lastUpdate >= 0.12 {
                 lastUpdate = now
@@ -99,6 +103,7 @@ final class FileTranscription {
                 progress(fraction, partial())
             }
         }
+        return duration
     }
 
     private final class GigaFileOutput: @unchecked Sendable {

@@ -66,6 +66,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var permissionTimer: Timer?
     private var lastText = ""
     private var lastCompletedID: UUID?
+    private var failedHistoryID: UUID?
+    private var recordingStyle = StyleProfile(style: .original, rules: "")
+    private var styleTask: Task<Void, Never>?
     private var lastLevelAt: TimeInterval = 0
     private var liveInput: (buffer: LivePCMBuffer, model: SpeechModel)?
     private var sessionAudioSource: LiveAudioSource?
@@ -181,6 +184,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         deviceObservers.forEach { NotificationCenter.default.removeObserver($0) }
         recorder.stop()
+        styleTask?.cancel()
         models.cancel()
         giga.cancel()
         hotKey.stop()
@@ -358,9 +362,9 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         studio.onClearFileQueue = { [weak self] in self?.files.clear() }
         studio.onToggleQueuePaused = { [weak self] in self?.files.togglePause() }
         studio.onReloadFileQueue = { [weak self] in self?.files.reload() }
-        studio.onExportFile = { [weak self] in
+        studio.onExportFile = { [weak self] text, format in
             guard let self else { return }
-            self.files.export(in: self.shell.window)
+            self.files.export(displayedText: text, format: format, in: self.shell.window)
         }
         studio.onExportQueue = { [weak self] format in
             guard let self else { return }
@@ -370,7 +374,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.files.exportAll(format: format, only: ids, in: self.shell.window)
         }
-        studio.onCopyFile = { [weak self] in self?.files.copy() }
+        studio.onCopyFile = { [weak self] text in self?.files.copy(displayedText: text) }
         files.onWillRecognize = { [weak self] model in
             guard let self, model != .tiny, case .idle = self.phase else { return }
             self.giga.cancel()
@@ -856,12 +860,22 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         let model = studio.selectedModel
         let buffer = LivePCMBuffer { [weak self] in
             DispatchQueue.main.async { [weak self] in
-                guard let self, case .recording(let active, _) = self.phase, active == id else { return }
-                self.finish()
+                guard let self, let failure = self.liveInput?.buffer.failure else { return }
+                switch self.phase {
+                case .recording(let active, _) where active == id:
+                    self.sourceCompletionNotice = failure.localizedDescription
+                    self.finish()
+                case .finishing(let active, _) where active == id:
+                    self.sourceCompletionNotice = failure.localizedDescription
+                    self.display.showAudioSourceNotice(failure.localizedDescription)
+                default: break
+                }
             }
         }
+        recordingStyle = StylePreferences.current
         liveInput = (buffer, model)
         lastCompletedID = nil
+        failedHistoryID = nil
         sessionAudioSource = studio.audioSource
         sourceCompletionNotice = nil
         waitingAfterSourceLoss = nil
@@ -891,7 +905,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
                 switch outcome {
                 case .success:
                     buffer.attach(push: { [weak self] samples in
-                        worker.push(samples, id: id) { [weak self] transcript in self?.show(transcript, id: id) }
+                        worker.pushBuffered(samples, id: id) { [weak self] transcript in self?.show(transcript, id: id) }
                     }, finish: { [weak self] in
                         worker.finish(id) { [weak self] text in self?.complete(id, destination: destination, text: text, model: model) }
                     })
@@ -902,7 +916,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         } else {
             do {
                 try giga.begin(model: model, ready: { session in
-                    buffer.attach(push: session.push, finish: session.finish)
+                    buffer.attach(push: session.pushFile, finish: session.finish)
                 }, update: { [weak self] text in
                     self?.show(Transcript(committed: "", partial: text), id: id)
                 }, result: { [weak self] outcome in
@@ -931,6 +945,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     private func show(_ transcript: Transcript, id: UUID) {
+        guard styleTask == nil else { return }
         switch phase {
         case .recording(let active, _) where active == id,
              .finishing(let active, _) where active == id:
@@ -954,8 +969,8 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         phase = .finishing(id, destination)
         stopLiveAudio()
         display.finishListening()
-        if liveInput.buffer.reachedLimit {
-            sourceCompletionNotice = "Запись ограничена первой минутой из-за загрузки модели"
+        if let failure = liveInput.buffer.failure {
+            sourceCompletionNotice = failure.localizedDescription
             display.showAudioSourceNotice(sourceCompletionNotice)
         }
         if !liveInput.buffer.finish() {
@@ -966,52 +981,96 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     }
 
     private func complete(_ id: UUID, destination: TextDestination?, text: String, model: SpeechModel) {
-        guard case .finishing(let active, _) = phase, active == id else { return }
+        guard case .finishing(let active, _) = phase, active == id, styleTask == nil else { return }
+        if let failure = liveInput?.buffer.failure { sourceCompletionNotice = failure.localizedDescription }
         liveInput = nil
         sessionAudioSource = nil
-        phase = .idle
-        defer { warmSelectedModel() }
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let sourceNotice = sourceCompletionNotice
         sourceCompletionNotice = nil
-        guard !text.isEmpty else {
+        guard !original.isEmpty else {
             liveRecovery.cancel(id: id)
+            phase = .idle
+            warmSelectedModel()
             if let sourceNotice { display.showMessage(sourceNotice) }
             else { display.hide() }
             return
         }
+
+        // Commit the source before inference. Interrupting the editor must never lose a recording.
         liveRecovery.finish(id: id)
-        let completedAt = Date()
-        lastText = text
+        lastText = original
         lastCompletedID = id
         refreshMenu()
-        let insertionResult: TextInsertion.Result?
-        if let sourceNotice {
-            insertionResult = nil
-            display.showMessage(sourceNotice + " · Последний текст доступен в Fari")
-        } else {
-            insertionResult = insertion.insert(text, destination: destination)
-            switch insertionResult {
-            case .pasted: display.hide()
-            case .copied: display.showMessage("Текст скопирован · ⌘V для вставки")
-            case nil: break
-            }
-        }
+        let completedAt = Date()
         historyQueue.async { [weak self] in
             do {
-                try TranscriptHistory.shared.completeLiveDraft(id: id, text: text, modelID: model.rawValue,
-                                                               at: completedAt)
+                try TranscriptHistory.shared.completeLiveDraft(id: id, text: original, modelID: model.rawValue,
+                                                              at: completedAt)
             } catch {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.lastCompletedID == id, case .idle = self.phase else { return }
-                    switch insertionResult {
-                    case .pasted: self.display.showMessage("Не удалось сохранить текст в истории")
-                    case .copied: self.display.showMessage("Текст скопирован · Не удалось сохранить в истории")
-                    case nil: self.display.showMessage("Текст доступен в меню Fari · История недоступна")
-                    }
-                }
+                Task { @MainActor [weak self] in self?.reportHistoryFailure(for: id) }
             }
         }
+
+        let profile = recordingStyle
+        guard sourceNotice == nil, profile.style != .original, StyleRuntime.isInstalled else {
+            let unavailable = profile.style != .original && sourceNotice == nil ? "Модель стиля недоступна" : nil
+            deliver(id: id, text: original, to: destination, sourceNotice: sourceNotice, feedback: unavailable)
+            return
+        }
+        display.showStyling(text: original) { [weak self] in
+            guard let self, case .finishing(let active, _) = self.phase, active == id else { return }
+            self.styleTask?.cancel()
+            self.deliver(id: id, text: original, to: destination)
+        }
+        styleTask = Task { [weak self] in
+            do {
+                let revised = try await TranscriptStyling.apply(original, profile: profile, progress: { _ in })
+                try Task.checkCancellation()
+                guard let self, case .finishing(let active, _) = self.phase, active == id else { return }
+                if revised != original {
+                    self.historyQueue.async { [weak self] in
+                        do {
+                            try TranscriptHistory.shared.saveStyle(id: id, text: revised, styleName: profile.style.title)
+                        } catch {
+                            Task { @MainActor [weak self] in self?.reportHistoryFailure(for: id) }
+                        }
+                    }
+                }
+                self.deliver(id: id, text: revised, to: destination)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.deliver(id: id, text: original, to: destination, feedback: "Стиль не применен")
+            }
+        }
+    }
+
+    private func deliver(id: UUID, text: String, to destination: TextDestination?,
+                         sourceNotice: String? = nil, feedback: String? = nil) {
+        guard case .finishing(let active, _) = phase, active == id else { return }
+        styleTask = nil
+        phase = .idle
+        lastText = text
+        warmSelectedModel()
+        if let sourceNotice {
+            display.showMessage(sourceNotice + " · Последний текст доступен в Fari")
+            return
+        }
+        defer { if failedHistoryID == id { reportHistoryFailure(for: id) } }
+        switch insertion.insert(text, destination: destination) {
+        case .pasted:
+            if let feedback { display.showMessage(feedback + " · Вставлен оригинал") }
+            else { display.hide() }
+        case .copied:
+            display.showMessage(feedback.map { $0 + " · Оригинал скопирован" } ?? "Текст скопирован · ⌘V для вставки")
+        }
+    }
+
+    private func reportHistoryFailure(for id: UUID) {
+        guard lastCompletedID == id else { return }
+        failedHistoryID = id
+        guard case .idle = phase else { return }
+        display.showMessage("Не удалось сохранить в истории · Последний текст доступен в меню Fari")
     }
 
     private func cancel() { stopDictation(preservingText: false) }
@@ -1023,6 +1082,13 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         switch phase {
         case .idle: return
         case .recording(let session, _), .finishing(let session, _): id = session
+        }
+        if let styleTask {
+            styleTask.cancel()
+            self.styleTask = nil
+            phase = .idle
+            display.hide()
+            return
         }
         sessionAudioSource = nil
         phase = .idle

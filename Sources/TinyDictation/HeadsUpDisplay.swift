@@ -26,6 +26,7 @@ final class HeadsUpDisplay {
     private let grip = DictationGrip()
     private let sourceButtonPanel = DictationPanel.auxiliary(title: "Источник звука")
     private let sourcePickerPanel = DictationPanel.auxiliary(title: "Выбор источника звука")
+    private let originalButtonPanel = DictationPanel.auxiliary(title: "Вставить оригинал")
     private var placement: DictationHUDPlacement?
     private var drag: Drag?
     private var displayObserver: NSObjectProtocol?
@@ -33,6 +34,7 @@ final class HeadsUpDisplay {
     private var noticeDismissal: DispatchWorkItem?
     private var options: (() -> [DictationAudioOption])?
     private var chooseSource: ((LiveAudioRoute) -> Void)?
+    private var insertOriginal: (() -> Void)?
     private var globalClick: Any?
     private var localClick: Any?
 
@@ -62,6 +64,7 @@ final class HeadsUpDisplay {
         panel.animationBehavior = .none
         panel.alphaValue = 0
         gripPanel.hasShadow = false
+        originalButtonPanel.hasShadow = false
         gripPanel.contentView = grip
         grip.onStart = { [weak self] point in self?.beginDrag(at: point) }
         grip.onMove = { [weak self] point in self?.moveDrag(to: point) }
@@ -88,6 +91,7 @@ final class HeadsUpDisplay {
     func show(shortcut: DictationShortcut = .rightOption, mode: DictationActivationMode = .hold) {
         endMovingWindow()
         hideSourceControls()
+        hideOriginalButton()
         state.reset()
         state.activationMode = mode
         state.shortcutHint = shortcut.kind == .option ? "⌥" : shortcut.title
@@ -96,7 +100,7 @@ final class HeadsUpDisplay {
     }
 
     func update(committed: String, partial: String) {
-        guard state.phase != .notice else { return }
+        guard state.phase == .listening || state.phase == .finishing else { return }
         state.update(committed: committed, partial: partial)
     }
 
@@ -111,10 +115,29 @@ final class HeadsUpDisplay {
         hideSourceControls()
     }
 
+    func showStyling(text: String, cancel: @escaping () -> Void) {
+        hideSourceControls()
+        hideOriginalButton()
+        state.phase = .styling
+        state.sourceNotice = nil
+        state.update(committed: text, partial: "")
+        present(reposition: !state.isPresented)
+        let generation = displayGeneration
+        insertOriginal = cancel
+        let button = DictationMouseView(rootView: DictationOriginalButton {
+            [weak self] in self?.useOriginal(generation: generation)
+        })
+        button.sizingOptions = []
+        originalButtonPanel.contentView = button
+        positionControls()
+        originalButtonPanel.orderFrontRegardless()
+    }
+
     func hide() {
         endMovingWindow()
         gripPanel.orderOut(nil)
         hideSourceControls()
+        hideOriginalButton()
         noticeDismissal?.cancel()
         noticeDismissal = nil
         guard panel.isVisible else { return }
@@ -136,6 +159,7 @@ final class HeadsUpDisplay {
         endMovingWindow()
         gripPanel.orderOut(nil)
         hideSourceControls()
+        hideOriginalButton()
         state.reset()
         state.phase = .notice
         state.update(committed: text, partial: "")
@@ -151,6 +175,7 @@ final class HeadsUpDisplay {
 
     func configureAudioSource(title: String, symbol: String, options: @escaping () -> [DictationAudioOption],
                               choose: @escaping (LiveAudioRoute) -> Void) {
+        guard state.phase == .listening, state.isPresented else { return }
         self.options = options
         chooseSource = choose
         updateAudioSource(title: title, symbol: symbol)
@@ -159,6 +184,7 @@ final class HeadsUpDisplay {
     }
 
     func updateAudioSource(title: String, symbol: String) {
+        guard state.phase == .listening else { return }
         state.audioTitle = title
         state.audioSymbol = symbol
     }
@@ -212,12 +238,25 @@ final class HeadsUpDisplay {
         state.sourceChanging = false
     }
 
-    private func present() {
+    private func useOriginal(generation: Int) {
+        guard generation == displayGeneration, state.isPresented, state.phase == .styling,
+              let action = insertOriginal else { return }
+        hideOriginalButton()
+        action()
+    }
+
+    private func hideOriginalButton() {
+        insertOriginal = nil
+        originalButtonPanel.orderOut(nil)
+        originalButtonPanel.contentView = nil
+    }
+
+    private func present(reposition: Bool = true) {
         noticeDismissal?.cancel()
         noticeDismissal = nil
         displayGeneration += 1
         let wasVisible = panel.isVisible
-        if let frame = displayFrame() {
+        if (reposition || !wasVisible), let frame = displayFrame() {
             moveWindow(to: frame)
         }
         if !wasVisible {
@@ -301,6 +340,11 @@ final class HeadsUpDisplay {
             let width = DictationDisplayState.sourceButtonWidth
             sourceButtonPanel.setFrame(NSRect(x: frame.maxX - 16 - width, y: frame.maxY - 39,
                                               width: width, height: 26), display: true)
+        }
+        if state.phase == .styling {
+            let width = DictationDisplayState.originalButtonWidth
+            originalButtonPanel.setFrame(NSRect(x: frame.maxX - 16 - width, y: frame.maxY - 39,
+                                                width: width, height: 26), display: true)
         }
     }
 }
@@ -464,12 +508,16 @@ private final class DictationDisplayState: ObservableObject {
     enum Phase {
         case listening
         case finishing
+        case styling
         case notice
+
+        var isProcessing: Bool { self == .finishing || self == .styling }
 
         var title: String {
             switch self {
             case .listening: return "Идёт запись"
             case .finishing: return "Уточняю текст"
+            case .styling: return "Применяем стиль"
             case .notice: return "Диктовка"
             }
         }
@@ -484,6 +532,7 @@ private final class DictationDisplayState: ObservableObject {
 
     static let historyLength = 34
     static let sourceButtonWidth: CGFloat = 88
+    static let originalButtonWidth: CGFloat = 134
     @Published var phase: Phase = .listening
     @Published var transcript = Transcript()
     @Published var levels: [Float] = Array(repeating: 0, count: historyLength)
@@ -605,13 +654,13 @@ private struct DictationDisplay: View {
     private var header: some View {
         HStack(spacing: 11) {
             if state.phase != .notice {
-                GlongSprite(pose: state.phase == .finishing ? .review : .listen, animated: state.isPresented)
+                GlongSprite(pose: state.phase.isProcessing ? .review : .listen, animated: state.isPresented)
                     .frame(width: 33, height: 35)
                     .rotationEffect(.degrees(reduceMotion || state.phase != .listening ? 0 : -5 * Double(state.levels.last ?? 0)), anchor: .bottom)
             }
             statusCapsule
             Spacer(minLength: 2)
-            if state.phase != .notice {
+            if state.phase == .listening || state.phase == .finishing {
                 AudioWave(levels: state.levels, tint: cyan, mirrored: !reduceMotion)
                     .frame(minWidth: 42, maxWidth: 112, minHeight: 22, maxHeight: 22)
                     .opacity(state.phase == .finishing ? 0.44 : 1)
@@ -637,7 +686,10 @@ private struct DictationDisplay: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(state.activationMode.finishHint + " " + state.shortcutDescription + ", чтобы вставить текст")
             }
-            if state.audioTitle != nil {
+            if state.phase == .styling {
+                Color.clear.frame(width: DictationDisplayState.originalButtonWidth, height: 26)
+                    .accessibilityHidden(true)
+            } else if state.audioTitle != nil {
                 Color.clear.frame(width: DictationDisplayState.sourceButtonWidth, height: 26)
                     .accessibilityHidden(true)
             }
@@ -650,7 +702,7 @@ private struct DictationDisplay: View {
         #if compiler(>=6.2)
         if #available(macOS 26, *), !reduceTransparency {
             statusContent
-                .glassEffect(.regular.tint((state.phase == .finishing ? cyan : amber).opacity(0.14)), in: Capsule())
+                .glassEffect(.regular.tint((state.phase.isProcessing ? cyan : amber).opacity(0.14)), in: Capsule())
         } else {
             fallbackStatusCapsule
         }
@@ -661,16 +713,24 @@ private struct DictationDisplay: View {
 
     private var fallbackStatusCapsule: some View {
         statusContent
-            .background((state.phase == .finishing ? cyan : amber).opacity(0.14), in: Capsule())
+            .background((state.phase.isProcessing ? cyan : amber).opacity(0.14), in: Capsule())
             .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 1) }
     }
 
     private var statusContent: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(state.phase == .finishing ? cyan : amber)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
+            if state.phase == .styling && !reduceMotion {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.72)
+                    .frame(width: 12, height: 12)
+                    .accessibilityHidden(true)
+            } else {
+                Circle()
+                    .fill(state.phase.isProcessing ? cyan : amber)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
             Text(state.phase.title)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
@@ -719,6 +779,25 @@ private struct DictationDisplay: View {
         }
         committed.append(partial)
         return committed
+    }
+}
+
+private struct DictationOriginalButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Вставить оригинал", systemImage: "arrow.turn.down.left")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.96))
+                .frame(width: DictationDisplayState.originalButtonWidth, height: 25)
+                .background(.white.opacity(0.15), in: Capsule())
+                .overlay { Capsule().strokeBorder(.white.opacity(0.30), lineWidth: 1) }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("fari.hud.insertOriginal")
+        .help("Вставить распознанный текст без обработки")
     }
 }
 

@@ -1,18 +1,27 @@
 import CTinyASR
 import Foundation
 
+struct RecognitionWord: Decodable, Sendable {
+    let text: String
+    let join: Bool?
+    let start: TimeInterval?
+    let end: TimeInterval?
+}
+
 struct Transcript: Equatable {
     var committed = ""
     var partial = ""
 
     var text: String { [committed, partial].filter { !$0.isEmpty }.joined(separator: " ") }
 
-    mutating func receive(_ json: UnsafePointer<CChar>?) {
+    mutating func receive(_ json: UnsafePointer<CChar>?, committedWords: (([RecognitionWord]) -> Void)? = nil) {
         guard let json, let events = try? JSONDecoder().decode([Event].self, from: Data(String(cString: json).utf8)) else { return }
         for event in events {
             switch event.type {
             case "commit":
-                Self.append(event.words ?? [], to: &committed)
+                let words = event.words ?? []
+                Self.append(words, to: &committed)
+                committedWords?(words)
                 partial = ""
             case "partial":
                 partial = ""
@@ -24,23 +33,18 @@ struct Transcript: Equatable {
         }
     }
 
-    private static func append(_ words: [Word], to text: inout String) {
+    private static func append(_ words: [RecognitionWord], to text: inout String) {
         for word in words where !word.text.isEmpty {
             if !text.isEmpty && word.join != true { text.append(" ") }
             text.append(word.text)
         }
     }
 
-    private struct Word: Decodable {
-        let text: String
-        let join: Bool?
-    }
-
     private struct Event: Decodable {
         let type: String
-        let words: [Word]?
-        let open: [Word]?
-        let tail: [Word]?
+        let words: [RecognitionWord]?
+        let open: [RecognitionWord]?
+        let tail: [RecognitionWord]?
     }
 }
 
@@ -85,12 +89,12 @@ final class TinyModel {
 
     deinit { tinyasr_free(pointer) }
 
-    func start() throws -> TinySession {
+    func start(committedWords: (([RecognitionWord]) -> Void)? = nil) throws -> TinySession {
         // A nil allowlist lets the decoder choose from all languages in the loaded model.
         guard let session = tinyasr_session_new(pointer, nil, nil, nil, 0) else {
             throw RecognitionError.sessionUnavailable
         }
-        return TinySession(pointer: session, model: self)
+        return TinySession(pointer: session, model: self, committedWords: committedWords)
     }
 }
 
@@ -98,12 +102,15 @@ final class TinySession {
     // At 16 kHz this gives tinyASR 200 ms of context before audio that starts mid-frame.
     // Without the context the model can drop words when speech begins at the first sample.
     private static let leadingSilence = [Float](repeating: 0, count: 3_200)
+    static let timestampOffset = Double(leadingSilence.count) / 16_000
+    private let committedWords: (([RecognitionWord]) -> Void)?
     private let pointer: OpaquePointer
     private let model: TinyModel
     private var hasInput = false
     private(set) var transcript = Transcript()
 
-    init(pointer: OpaquePointer, model: TinyModel) {
+    init(pointer: OpaquePointer, model: TinyModel, committedWords: (([RecognitionWord]) -> Void)? = nil) {
+        self.committedWords = committedWords
         self.pointer = pointer
         self.model = model
     }
@@ -115,13 +122,13 @@ final class TinySession {
         let input = hasInput ? pcm : Self.leadingSilence + pcm
         hasInput = true
         input.withUnsafeBufferPointer { samples in
-            transcript.receive(tinyasr_session_push(pointer, samples.baseAddress, samples.count))
+            transcript.receive(tinyasr_session_push(pointer, samples.baseAddress, samples.count), committedWords: committedWords)
         }
     }
 
     func finish() -> String {
         let lastLiveText = transcript.text
-        transcript.receive(tinyasr_session_finish(pointer))
+        transcript.receive(tinyasr_session_finish(pointer), committedWords: committedWords)
         return transcript.text.isEmpty ? lastLiveText : transcript.text
     }
 }
@@ -158,8 +165,9 @@ final class RecognitionWorker {
         }
     }
 
-    func push(_ pcm: [Float], id: UUID, update: @escaping (Transcript) -> Void) {
-        queue.async {
+    // The PCM delivery queue applies backpressure while a long cold-start recording is replayed.
+    func pushBuffered(_ pcm: [Float], id: UUID, update: @escaping (Transcript) -> Void) {
+        queue.sync {
             guard let current = self.current, current.id == id else { return }
             self.pending.append(contentsOf: pcm)
             guard self.pending.count >= 640 else { return }

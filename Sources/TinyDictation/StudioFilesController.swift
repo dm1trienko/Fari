@@ -20,6 +20,7 @@ final class StudioFilesController {
     private let exporter = TranscriptExporter()
     private var activity = Activity.idle
     private var partial = ""
+    private var latestFraction: Double?
     private var unsaved: (job: TranscriptionJob, text: String)?
     private var pendingPause: UUID?
     private var pendingCancellation = Set<UUID>()
@@ -30,11 +31,16 @@ final class StudioFilesController {
     private var stopping = false
     private var shutdownCompletion: (() -> Void)?
     private var filePanel: NSOpenPanel?
+    private var timingTask: Task<Void, Never>?
+    private var timingRun: UUID?
+    private var identifyingSpeakers = false
     var onWillRecognize: ((SpeechModel) -> Void)?
 
     init(state: StudioState, store: TranscriptionQueueStore = .shared) {
         self.state = state
         self.store = store
+        state.onGenerateFileTimecodes = { [weak self] id, speakers in self?.requestTimecodes(id, speakers: speakers) }
+        state.onCancelFileTimecodes = { [weak self] id in self?.cancelTimecodes(id) }
     }
 
     func restore() {
@@ -149,6 +155,7 @@ final class StudioFilesController {
         guard !requested.isEmpty else { return }
         requestedRemoval.formUnion(requested)
         state.removingFileJobs.formUnion(requested)
+        if let id = state.timingFileID, requested.contains(id) { cancelTimecodes(id) }
         processRemoval()
     }
 
@@ -156,6 +163,7 @@ final class StudioFilesController {
     private func processRemoval(claimedID: UUID? = nil) -> Bool {
         if removalInFlight { return true }
         guard !requestedRemoval.isEmpty else { return false }
+        if let id = state.timingFileID, requestedRemoval.contains(id), timingTask != nil { return true }
         let active: TranscriptionJob?
         switch activity {
         case .idle: active = nil
@@ -217,7 +225,7 @@ final class StudioFilesController {
             case .failure(let error):
                 self.state.fileQueueError = error.localizedDescription
                 if stoppedID != nil { self.state.fileBusy = false }
-                if self.stopping || !self.requestedRemoval.isEmpty { self.advance() }
+                if self.stopping || self.state.timingFileID != nil || !self.requestedRemoval.isEmpty { self.advance() }
                 return
             }
             if !self.processRemoval() { self.advance() }
@@ -226,6 +234,7 @@ final class StudioFilesController {
 
     func suspend() {
         suspended = true
+        if let id = state.timingFileID { cancelTimecodes(id) }
         if case .recognizing(let job) = activity {
             stop(job) { try $0.interrupt(id: job.id) }
         }
@@ -240,6 +249,7 @@ final class StudioFilesController {
         guard !stopping else { return }
         stopping = true
         shutdownCompletion = completion
+        if let id = state.timingFileID { cancelTimecodes(id) }
         if case .recognizing(let job) = activity {
             stop(job) { try $0.interrupt(id: job.id) }
         } else {
@@ -252,18 +262,18 @@ final class StudioFilesController {
         show(job, clearing: state.selectedFileJobID != id)
     }
 
-    func copy() {
-        guard !state.fileText.isEmpty else { return }
+    func copy(displayedText: String) {
+        guard !displayedText.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(state.fileText, forType: .string)
+        NSPasteboard.general.setString(displayedText, forType: .string)
     }
 
-    func export(in window: NSWindow?) {
-        guard let id = state.selectedFileJobID,
-              let job = state.fileQueue.first(where: { $0.id == id }), !state.fileText.isEmpty else { return }
-        let item = TranscriptExportItem(filename: job.fileName, text: state.fileText,
+    func export(displayedText: String, format: TranscriptExportFormat, in window: NSWindow?) {
+        guard !displayedText.isEmpty, let id = state.selectedFileJobID,
+              let job = state.fileQueue.first(where: { $0.id == id }) else { return }
+        let item = TranscriptExportItem(filename: job.fileName, text: displayedText,
                                         modelID: job.model.rawValue, date: job.enqueuedAt)
-        exporter.present(items: [item], format: .text, in: window)
+        exporter.present(items: [item], format: format, in: window)
     }
 
     func exportAll(format: TranscriptExportFormat, only selected: Set<UUID>? = nil, in window: NSWindow?) {
@@ -275,9 +285,11 @@ final class StudioFilesController {
     }
 
     private func export(_ jobs: [TranscriptionJob], format: TranscriptExportFormat, in window: NSWindow?) {
+        let originals = state.fileStyleOriginalIDs
         perform({ store in
             try jobs.compactMap { job -> TranscriptExportItem? in
-                guard let text = try store.transcript(id: job.id), !text.isEmpty else { return nil }
+                guard let text = try store.transcript(id: job.id, preferStyled: !originals.contains(job.id)),
+                      !text.isEmpty else { return nil }
                 return TranscriptExportItem(filename: job.fileName, text: text,
                                             modelID: job.model.rawValue, date: job.enqueuedAt)
             }
@@ -287,14 +299,93 @@ final class StudioFilesController {
         }
     }
 
+    private func requestTimecodes(_ id: UUID, speakers: Bool) {
+        guard !stopping, !suspended, state.timingFileID == nil, !state.removingFileJobs.contains(id),
+              let job = state.fileQueue.first(where: { $0.id == id }), job.status == .done else { return }
+        identifyingSpeakers = speakers
+        state.timingError[id] = nil
+        state.timingProgress = 0
+        state.timingFileID = id
+        advance()
+    }
+
+    private func cancelTimecodes(_ id: UUID) {
+        guard state.timingFileID == id else { return }
+        if let timingTask {
+            timingTask.cancel()
+        } else {
+            state.timingFileID = nil
+            state.timingProgress = 0
+        }
+    }
+
+    private func startTimecodes(_ id: UUID) {
+        let run = UUID(), store = self.store, speakers = identifyingSpeakers
+        timingRun = run
+        state.fileBusy = true
+        if let model = state.fileQueue.first(where: { $0.id == id })?.model { onWillRecognize?(model) }
+        let progress: @Sendable (Double) -> Void = { [weak self] value in
+            Task { @MainActor [weak self] in
+                guard let self, self.timingRun == run, value.isFinite else { return }
+                self.state.timingProgress = max(self.state.timingProgress, min(1, value))
+            }
+        }
+        timingTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var failure: String?
+            do {
+                try Task.checkCancellation()
+                if let input = try store.prepareTimecodes(id: id, identifyingSpeakers: speakers) {
+                    let segments = try await Self.generateTimecodes(input, speakers: speakers, progress: progress)
+                    try Task.checkCancellation()
+                    try store.saveTimecodes(segments, for: input)
+                }
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
+            await self?.finishTimecodes(id, run: run, error: failure, cancelled: Task.isCancelled)
+        }
+    }
+
+    private nonisolated static func generateTimecodes(_ input: QueueTimecodeInput, speakers: Bool,
+                                                       progress: @escaping @Sendable (Double) -> Void) async throws -> [TranscriptSegment] {
+        try Task.checkCancellation()
+        if speakers {
+            try await SpeakerDiarization.prepare { progress(0.15 * $0) }
+            try Task.checkCancellation()
+            let turns = try await SpeakerDiarization.turns(in: input.file) { progress(0.15 + 0.30 * $0) }
+            try Task.checkCancellation()
+            let timeline = SpeakerTimeline(turns: turns)
+            return try await TimedTranscription.generate(file: input.file, model: input.model,
+                                                          speakerForWord: { timeline.speaker(at: $0, end: $1) },
+                                                          progress: { progress(0.45 + 0.55 * $0) })
+        }
+        return try await TimedTranscription.generate(file: input.file, model: input.model, progress: progress)
+    }
+
+    private func finishTimecodes(_ id: UUID, run: UUID, error: String?, cancelled: Bool) {
+        guard timingRun == run else { return }
+        timingTask = nil
+        timingRun = nil
+        state.timingError[id] = error
+        state.timingProgress = error == nil && !cancelled ? 1 : 0
+        state.timingFileID = nil
+        state.fileBusy = false
+        advance()
+    }
+
     private func advance(recoverWhilePaused: Bool = false) {
-        guard case .idle = activity else { return }
+        guard case .idle = activity, timingTask == nil else { return }
         if processRemoval() { return }
         if stopping {
             state.fileBusy = false
             guard let completion = shutdownCompletion else { return }
             shutdownCompletion = nil
             perform({ $0.releaseWorker() }) { _ in completion() }
+            return
+        }
+
+        if let id = state.timingFileID, !suspended {
+            startTimecodes(id)
             return
         }
 
@@ -325,6 +416,7 @@ final class StudioFilesController {
             switch result {
             case .success(.ready(let job, let url, let snapshot)):
                 self.state.fileProgress = nil
+                self.latestFraction = nil
                 self.partial = ""
                 self.apply(snapshot)
                 if self.requestedRemoval.contains(job.id) {
@@ -344,7 +436,7 @@ final class StudioFilesController {
                 self.apply(snapshot)
                 self.activity = .idle
                 self.state.fileBusy = false
-                if self.stopping || !self.requestedRemoval.isEmpty { self.advance() }
+                if self.stopping || self.state.timingFileID != nil || !self.requestedRemoval.isEmpty { self.advance() }
                 return
             case .success(.unavailable(let snapshot)):
                 self.apply(snapshot)
@@ -367,9 +459,16 @@ final class StudioFilesController {
         onWillRecognize?(job.model)
         transcription.start(file: url, resources: resources, model: job.model) { [weak self] fraction, text in
             guard let self, case .recognizing(let active) = self.activity, active.id == job.id else { return }
-            self.state.fileProgress = fraction
+            let visible = self.state.selectedFileJobID == job.id
+            let progress = fraction.flatMap { $0.isFinite ? min(1, max(0, $0)) : nil }
+            let previous = self.state.fileProgress
+            self.latestFraction = progress
             self.partial = text
-            if self.state.selectedFileJobID == job.id, self.state.fileText != text { self.state.fileText = text }
+            // Outside the active file the table shows only whole percentages.
+            if visible ? previous != progress : previous.map({ Int($0 * 100) }) != progress.map({ Int($0 * 100) }) {
+                self.state.fileProgress = progress
+            }
+            if visible && self.state.fileText != text { self.state.fileText = text }
         } result: { [weak self] result in
             guard let self, case .recognizing(let active) = self.activity, active.id == job.id else { return }
             switch result {
@@ -440,7 +539,7 @@ final class StudioFilesController {
         state.fileQueueError = prefix ?? error.localizedDescription
         state.fileBusy = false
         activity = .idle
-        if stopping || !requestedRemoval.isEmpty { advance() }
+        if stopping || state.timingFileID != nil || !requestedRemoval.isEmpty { advance() }
     }
 
     private func mutate(_ work: @escaping (TranscriptionQueueStore) throws -> Void, after: (() -> Void)? = nil) {
@@ -471,7 +570,10 @@ final class StudioFilesController {
         if clearing { state.fileText = "" }
         guard let job else { return }
         if let unsaved, unsaved.job.id == job.id { state.fileText = unsaved.text }
-        else if job.status == .running { state.fileText = partial }
+        else if job.status == .running {
+            if state.fileProgress != latestFraction { state.fileProgress = latestFraction }
+            state.fileText = partial
+        }
         else if job.status == .done {
             perform({ try $0.transcript(id: job.id) }) { [weak self] result in
                 guard let self, self.state.selectedFileJobID == job.id,

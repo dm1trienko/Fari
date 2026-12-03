@@ -40,6 +40,8 @@ enum AppPlacement: String, CaseIterable {
 
 @MainActor
 final class StudioState: ObservableObject {
+    let styleSettings = StyleSettingsState()
+    @Published var fileStyleOriginalIDs: Set<UUID> = []
     @Published var updates: ApplicationUpdates?
     @Published var page: StudioPage = .files
     @Published var selectedModel: SpeechModel = .tiny
@@ -75,6 +77,12 @@ final class StudioState: ObservableObject {
     @Published var shortcutError: String?
     @Published var hotKeyReady = false
     @Published var hotKeyPaused = false
+    @Published var timecodesTarget: FileTimecodesTarget?
+    @Published var timingFileID: UUID?
+    @Published var timingProgress: Double = 0
+    @Published var timingError: [UUID: String] = [:]
+    var onGenerateFileTimecodes: (UUID, Bool) -> Void = { _, _ in }
+    var onCancelFileTimecodes: (UUID) -> Void = { _ in }
     @Published var fileText = ""
     @Published var fileProgress: Double?
     @Published var fileBusy = false
@@ -85,6 +93,12 @@ final class StudioState: ObservableObject {
     @Published var selectedFileJobID: UUID?
     @Published fileprivate var dropping = false
     @Published var fileError: String?
+
+    func preferOriginal(_ id: UUID) -> Binding<Bool> {
+        Binding(get: { self.fileStyleOriginalIDs.contains(id) }, set: { original in
+            if original { self.fileStyleOriginalIDs.insert(id) } else { self.fileStyleOriginalIDs.remove(id) }
+        })
+    }
 
     var onChooseFile: () -> Void = {}
     var onDropFiles: ([URL]) -> Void = { _ in }
@@ -97,8 +111,8 @@ final class StudioState: ObservableObject {
     var onClearFileQueue: () -> Void = {}
     var onToggleQueuePaused: () -> Void = {}
     var onReloadFileQueue: () -> Void = {}
-    var onCopyFile: () -> Void = {}
-    var onExportFile: () -> Void = {}
+    var onCopyFile: (String) -> Void = { _ in }
+    var onExportFile: (String, TranscriptExportFormat) -> Void = { _, _ in }
     var onExportQueue: (TranscriptExportFormat) -> Void = { _ in }
     var onExportSelectedQueue: (Set<UUID>, TranscriptExportFormat) -> Void = { _, _ in }
     var onToggleAudioTest: () -> Void = {}
@@ -168,7 +182,7 @@ struct StudioView: View {
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
                 case .history:
-                    studioContent { TranscriptHistoryView() }
+                    studioContent { TranscriptHistoryView(studio: state) }
                         .frame(maxHeight: .infinity, alignment: .top)
                 case .settings:
                     settingsPage(in: viewport.size)
@@ -178,6 +192,8 @@ struct StudioView: View {
         .background { StudioColor.base.ignoresSafeArea() }
         .foregroundStyle(StudioColor.ink)
         .tint(StudioColor.accent)
+        .modifier(StyleSettingsSheet(settings: state.styleSettings))
+        .sheet(item: $state.timecodesTarget) { target in FileTimecodesView(studio: state, target: target) }
         .onDrop(
             of: [UTType.fileURL.identifier],
             isTargeted: Binding(get: { state.dropping }, set: { state.dropping = $0 }),
@@ -248,6 +264,7 @@ struct StudioView: View {
     private func dictationSettings(compact: Bool) -> some View {
         settingsCard("Диктовка", symbol: "keyboard", compact: compact) {
             recognitionModelSettings
+            StyleSettingsLink(settings: state.styleSettings)
             Divider().overlay(StudioColor.line)
             VStack(alignment: .leading, spacing: 8) {
                 settingRow("Горячая клавиша") {

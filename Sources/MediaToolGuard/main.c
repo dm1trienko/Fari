@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,7 +44,9 @@ int main(int argc, char **argv) {
     if (*end || owner <= 1 || owner != getppid()) return EXIT_FAILURE;
 
     const char *tool = strrchr(argv[2], '/') + 1;
-    if (strcmp(tool, "ffmpeg") && strcmp(tool, "ffprobe")) return EXIT_FAILURE;
+    int system_utility = !strcmp(argv[2], "/usr/bin/curl") || !strcmp(argv[2], "/usr/bin/tar");
+    if (!system_utility && strcmp(tool, "ffmpeg") && strcmp(tool, "ffprobe") && strcmp(tool, "llama-server") &&
+        strcmp(tool, "sherpa-onnx-offline-speaker-diarization")) return EXIT_FAILURE;
     // A terminal can kill the entire foreground job. The watcher needs to outlive its owner.
     if (getpgrp() != getpid() && setpgid(0, 0) == -1) return EXIT_FAILURE;
 
@@ -67,6 +70,13 @@ int main(int argc, char **argv) {
         perror("media guard: watch owner");
         return EXIT_FAILURE;
     }
+    // Keep an installer lease until the transfer has exited, even if its parent is killed.
+    const char *lease_path = getenv("FARI_STYLE_TRANSFER_LOCK");
+    if (system_utility && lease_path != NULL) {
+        int lease = open(lease_path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (lease == -1 || flock(lease, LOCK_EX | LOCK_NB) == -1) return EXIT_FAILURE;
+    }
+    unsetenv("FARI_STYLE_TRANSFER_LOCK");
     if (owner != getppid()) return EXIT_FAILURE;
     if (sigprocmask(SIG_UNBLOCK, &interrupts, NULL) == -1) return EXIT_FAILURE;
 

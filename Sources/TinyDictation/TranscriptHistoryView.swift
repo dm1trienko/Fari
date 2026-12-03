@@ -4,8 +4,10 @@ import SwiftUI
 @MainActor
 struct TranscriptHistoryView: View {
     @StateObject private var history: HistoryBrowser
+    @ObservedObject private var studio: StudioState
 
-    init(history: HistoryBrowser? = nil) {
+    init(history: HistoryBrowser? = nil, studio: StudioState? = nil) {
+        self.studio = studio ?? StudioState()
         _history = StateObject(wrappedValue: history ?? HistoryBrowser())
     }
 
@@ -136,21 +138,48 @@ struct TranscriptHistoryView: View {
                     VStack(alignment: .leading, spacing: 3) { metadata(entry) }
                 }
                 .font(.callout).foregroundStyle(.secondary)
-                Divider()
-                HistoryText(entry: entry).frame(maxWidth: .infinity, maxHeight: .infinity)
-                HStack(spacing: 8) {
-                    Button { history.copy() } label: {
-                        Label(history.copiedID == entry.id ? "Скопировано" : "Скопировать",
-                              systemImage: history.copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                let job = studio.fileQueue.first { $0.historyID == entry.id && $0.status == .done }
+                if entry.hasTimecodes || job != nil {
+                    Button {
+                        studio.timecodesTarget = FileTimecodesTarget(id: entry.id,
+                            filename: Self.fileName(entry.displayName) ?? Self.sourceName(entry.source),
+                            queueID: job?.id, mediaURL: job?.fileURL, store: history.store)
+                    } label: {
+                        Label(entry.hasTimecodes ? "Таймкоды" : "Создать таймкоды…", systemImage: "captions.bubble")
                     }
                     .dictationButton()
-                    Spacer()
-                    Button { history.deleteRequest = entry } label: {
-                        Label("Удалить", systemImage: "trash")
-                    }
-                    .dictationButton()
-                    .disabled(history.deleting)
                 }
+                Divider()
+                StyleTranscriptView(id: entry.id, original: entry.text, entry: entry, store: history.store,
+                                    settings: studio.styleSettings, preferOriginal: studio.preferOriginal(entry.id)) { text, comparing in
+                    if comparing {
+                        TranscriptChangesView(original: entry.text, revised: text)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        HistoryText(id: entry.id, text: text).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    HStack(spacing: 8) {
+                        Button { history.copy(text: text) } label: {
+                            Label(history.copiedID == entry.id ? "Скопировано" : "Скопировать",
+                                  systemImage: history.copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                        }
+                        .dictationButton()
+                        Menu {
+                            Button("Текст (.txt)") { history.export(entry, text: text, format: .text) }
+                            Button("Markdown (.md)") { history.export(entry, text: text, format: .markdown) }
+                            Button("JSON (.json)") { history.export(entry, text: text, format: .json) }
+                        } label: { Image(systemName: "square.and.arrow.up") }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityLabel("Экспорт выбранной версии").help("Экспорт выбранной версии")
+                        Spacer()
+                        Button { history.deleteRequest = entry } label: {
+                            Label("Удалить", systemImage: "trash")
+                        }
+                        .dictationButton()
+                        .disabled(history.deleting)
+                    }
+                }
+                .id(entry.id)
             }
             .padding(.trailing, 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -217,7 +246,7 @@ final class HistoryBrowser: ObservableObject {
     @Published var deleteRequest: TranscriptEntry?
     @Published var narrowDetail = false
 
-    private let store: TranscriptHistory
+    let store: TranscriptHistory
     private let pasteboard: NSPasteboard
     private let pageSize = 32
     private var pageTask: Task<Void, Never>?
@@ -302,8 +331,7 @@ final class HistoryBrowser: ObservableObject {
                 self.hasMore = more
                 if cursor == nil { self.rows = items } else { self.rows.append(contentsOf: items) }
                 if let id = self.selectedID, self.rows.contains(where: { $0.id == id }) {
-                    // Store entries are immutable. If the selected row still exists its full text is current.
-                    if self.detail?.id != id { self.select(id, reload: true) }
+                    if cursor == nil || self.detail?.id != id { self.select(id, reload: true) }
                 } else {
                     self.narrowDetail = false
                     self.select(self.rows.first?.id)
@@ -337,10 +365,18 @@ final class HistoryBrowser: ObservableObject {
         }
     }
 
-    func copy() {
+    private let exporter = TranscriptExporter()
+
+    func export(_ entry: TranscriptEntry, text: String, format: TranscriptExportFormat) {
+        let filename = entry.displayName ?? "Расшифровка"
+        let item = TranscriptExportItem(filename: filename, text: text, modelID: entry.modelID, date: entry.timestamp)
+        exporter.present(items: [item], format: format, in: NSApp.keyWindow)
+    }
+
+    func copy(text: String? = nil) {
         guard let detail else { return }
         pasteboard.clearContents()
-        guard pasteboard.setString(detail.text, forType: .string) else { return }
+        guard pasteboard.setString(text ?? detail.text, forType: .string) else { return }
         copiedID = detail.id
         clearCopy?.cancel()
         clearCopy = Task { [weak self] in
@@ -366,8 +402,9 @@ final class HistoryBrowser: ObservableObject {
 
 /// A native text view gives long transcripts standard macOS scrolling, selection and copy.
 private struct HistoryText: NSViewRepresentable {
-    let entry: TranscriptEntry
-    final class Coordinator { var id: UUID? }
+    let id: UUID
+    let text: String
+    final class Coordinator { var id: UUID?; var previous = "" }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -388,10 +425,12 @@ private struct HistoryText: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard context.coordinator.id != entry.id, let text = scroll.documentView as? NSTextView else { return }
-        context.coordinator.id = entry.id
-        text.string = entry.text
-        text.setSelectedRange(NSRange(location: 0, length: 0))
+        let coordinator = context.coordinator
+        guard coordinator.id != id || coordinator.previous != text, let view = scroll.documentView as? NSTextView else { return }
+        coordinator.id = id
+        coordinator.previous = text
+        view.string = text
+        view.setSelectedRange(NSRange(location: 0, length: 0))
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
     }
