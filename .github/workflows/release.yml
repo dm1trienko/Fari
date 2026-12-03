@@ -11,6 +11,13 @@ on:
         description: What is new in this release
         required: false
         type: string
+      signing:
+        description: Stable signing mode
+        type: choice
+        default: project
+        options:
+          - project
+          - developer-id
 
 permissions:
   contents: read
@@ -23,7 +30,7 @@ jobs:
   draft:
     if: github.repository == 'dm1trienko/Fari' && github.ref_name == github.event.repository.default_branch
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 120
     permissions:
       contents: write
     steps:
@@ -32,34 +39,207 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build Fari Universal
-        env:
-          TINYDICTATION_OUTPUT_DIR: ${{ runner.temp }}/fari-build
-        run: scripts/package-dmg.sh --universal
-
-      - name: Sign the DMG and appcast
+      - name: Sign and prepare the Universal release
         id: prepare
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
           RELEASE_NOTES: ${{ inputs.notes }}
-          TINYDICTATION_OUTPUT_DIR: ${{ runner.temp }}/fari-build
+          REQUESTED_SIGNING: ${{ inputs.signing }}
           FARI_RELEASE_OUTPUT_DIR: ${{ runner.temp }}/fari-release
+          FARI_STABLE_SIGNING: ${{ vars.FARI_STABLE_SIGNING }}
+          FARI_PROJECT_SIGNER_P12_BASE64: ${{ secrets.FARI_PROJECT_SIGNER_P12_BASE64 }}
+          FARI_PROJECT_SIGNER_P12_PASSWORD: ${{ secrets.FARI_PROJECT_SIGNER_P12_PASSWORD }}
+          FARI_DEVELOPER_ID_P12_BASE64: ${{ secrets.FARI_DEVELOPER_ID_P12_BASE64 }}
+          FARI_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.FARI_DEVELOPER_ID_P12_PASSWORD }}
+          FARI_NOTARY_KEY_P8_BASE64: ${{ secrets.FARI_NOTARY_KEY_P8_BASE64 }}
+          FARI_NOTARY_KEY_ID: ${{ vars.FARI_NOTARY_KEY_ID }}
+          FARI_NOTARY_ISSUER_ID: ${{ vars.FARI_NOTARY_ISSUER_ID }}
+          FARI_DEVELOPER_TEAM_ID: ${{ vars.FARI_DEVELOPER_TEAM_ID }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         shell: bash
         run: |
-          test -n "$SPARKLE_PRIVATE_KEY" || { echo "Configure the SPARKLE_PRIVATE_KEY repository secret."; exit 1; }
-          args=(prepare)
-          if [[ -n $REQUESTED_TAG ]]; then args+=("$REQUESTED_TAG"); fi
-          if [[ -n $RELEASE_NOTES ]]; then
-            notes="$RUNNER_TEMP/fari-release-notes.md"
-            printf '%s\n' "$RELEASE_NOTES" > "$notes"
-            args+=(--notes "$notes")
+          set +x
+          /usr/bin/python3 - <<'PY'
+          import base64
+          import binascii
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import secrets
+          import shlex
+          import shutil
+          import signal
+          import subprocess
+          import uuid
+
+          security = "/usr/bin/security"
+          signing = os.environ.get("REQUESTED_SIGNING") or "project"
+          stable = os.environ.get("FARI_STABLE_SIGNING") or "project"
+          if stable not in {"project", "developer-id"}:
+              raise SystemExit("FARI_STABLE_SIGNING must be project or developer-id.")
+          if signing != stable:
+              raise SystemExit(f"The stable channel is configured for {stable}. Select that signing mode.")
+          project_cert = "FARI_PROJECT_SIGNER_P12_BASE64"
+          project_password = "FARI_PROJECT_SIGNER_P12_PASSWORD"
+          developer_cert = "FARI_DEVELOPER_ID_P12_BASE64"
+          developer_password = "FARI_DEVELOPER_ID_P12_PASSWORD"
+          api_key_name = "FARI_NOTARY_KEY_P8_BASE64"
+          seed_name = "SPARKLE_PRIVATE_KEY"
+          credentials = {name: os.environ.pop(name, "") for name in (
+              project_cert, project_password, developer_cert, developer_password, api_key_name, seed_name
+          )}
+          cert_name, password_name = ((project_cert, project_password) if signing == "project"
+                                      else (developer_cert, developer_password))
+          notary_names = ("FARI_NOTARY_KEY_ID", "FARI_NOTARY_ISSUER_ID", "FARI_DEVELOPER_TEAM_ID")
+          required = [cert_name, password_name, seed_name]
+          if signing == "developer-id":
+              required.append(api_key_name)
+              required.extend(notary_names)
+          missing = [name for name in required if not credentials.get(name, os.environ.get(name, ""))]
+          if missing:
+              raise SystemExit("Configure the required release secrets and variables: " + ", ".join(missing))
+          if signing == "developer-id":
+              key_id, issuer, team = map(os.environ.get, notary_names)
+              if not re.fullmatch(r"[A-Z0-9]{10}", team):
+                  raise SystemExit("FARI_DEVELOPER_TEAM_ID must be a 10-character Apple Team ID.")
+              if not re.fullmatch(r"[A-Z0-9]{10,}", key_id):
+                  raise SystemExit("FARI_NOTARY_KEY_ID is not a valid App Store Connect key ID.")
+              try:
+                  uuid.UUID(issuer)
+              except ValueError:
+                  raise SystemExit("FARI_NOTARY_ISSUER_ID must be a Team API Key issuer UUID.") from None
+          password = credentials[password_name]
+          if any(control in password for control in "\r\n\x00"):
+              raise SystemExit("The .p12 password must fit on one line.")
+
+          def decode(value, name):
+              try:
+                  return base64.b64decode("".join(value.split()), validate=True)
+              except (binascii.Error, ValueError):
+                  raise SystemExit(f"{name} must contain a base64-encoded file.") from None
+
+          def quiet_run(command, message, command_input=None):
+              result = subprocess.run(command, input=command_input, text=True, capture_output=True)
+              if result.returncode:
+                  raise SystemExit(message)
+              return result.stdout
+
+          def keychain_command(*arguments):
+              # security's interactive mode takes passwords on stdin, not in the process arguments.
+              line = " ".join(
+                  '"' + str(arg).replace("\\", "\\\\").replace('"', '\\"') + '"'
+                  for arg in arguments
+              )
+              quiet_run([security, "-p", ""], f"Temporary keychain setup failed at {arguments[0]}.", line + "\n")
+
+          def project_identity(keychain):
+              path = Path("scripts/fari-project-signer.sha256")
+              if not path.is_file():
+                  raise SystemExit("The pinned Fari certificate fingerprint file is missing.")
+              pin = path.read_text(encoding="ascii").strip()
+              if not re.fullmatch(r"[A-F0-9]{64}", pin):
+                  raise SystemExit("The Fari certificate pin must be one uppercase SHA-256 fingerprint.")
+              certificates = quiet_run([security, "find-certificate", "-a", "-p", keychain],
+                                       "The .p12 did not provide a signing certificate.")
+              matching = {
+                  hashlib.sha1(der).hexdigest().upper()
+                  for pem in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----",
+                                        certificates, re.DOTALL)
+                  for der in [decode(pem, "Certificate")]
+                  if hashlib.sha256(der).hexdigest().upper() == pin
+              }
+              listed = quiet_run([security, "find-identity", "-p", "codesigning", keychain],
+                                 "Could not read the temporary signing identities.")
+              identities = matching.intersection(re.findall(r"^\s*\d+\) ([0-9A-F]{40}) ", listed, re.MULTILINE))
+              if len(identities) != 1:
+                  raise SystemExit("The .p12 must contain the pinned Fari certificate and its private key.")
+              return identities.pop()
+
+          def cancelled(number, _):
+              raise SystemExit(128 + number)
+
+          signal.signal(signal.SIGTERM, cancelled)
+          signal.signal(signal.SIGINT, cancelled)
+          os.umask(0o077)
+          work = Path(os.environ["RUNNER_TEMP"]) / "fari-production-signing"
+          work.mkdir(mode=0o700, exist_ok=False)
+          keychain = work / "signing.keychain-db"
+          certificate = work / "signer.p12"
+          auth_file = work / "notary.p8"
+          profile = "fari-release-notary"
+          passphrase = secrets.token_urlsafe(32)
+          try:
+              certificate.write_bytes(decode(credentials[cert_name], cert_name))
+              keychain_command("create-keychain", "-p", passphrase, keychain)
+              keychain_command("unlock-keychain", "-p", passphrase, keychain)
+              keychain_command("set-keychain-settings", "-lut", "10800", keychain)
+              keychain_command("import", certificate, "-f", "pkcs12", "-k", keychain, "-P", password,
+                               "-T", "/usr/bin/codesign")
+              certificate.unlink()
+              keychain_command("set-key-partition-list", "-S", "apple-tool:,apple:", "-s", "-k", passphrase, keychain)
+
+              arguments = ["scripts/release.sh", "prepare"]
+              if tag := os.environ.get("REQUESTED_TAG"):
+                  arguments.append(tag)
+              notes = os.environ.get("RELEASE_NOTES")
+              if notes:
+                  path = work / "notes.md"
+                  path.write_text(notes + "\n", encoding="utf-8")
+                  arguments += ["--notes", path]
+              arguments += ["--build", "--signing", signing]
+              environment = {**os.environ, seed_name: credentials[seed_name]}
+              if signing == "project":
+                  environment["FARI_PROJECT_SIGN_IDENTITY"] = project_identity(keychain)
+                  environment["FARI_PROJECT_SIGNER_KEYCHAIN"] = str(keychain)
+              else:
+                  listed = quiet_run([security, "find-identity", "-v", "-p", "codesigning", keychain],
+                                     "Could not read the temporary signing identities.")
+                  pattern = rf'^\s*\d+\) ([0-9A-Fa-f]{{40}}) "Developer ID Application: .+ \({team}\)"\s*$'
+                  identities = re.findall(pattern, listed, re.MULTILINE)
+                  if len(identities) != 1:
+                      raise SystemExit("The .p12 must contain one valid Developer ID Application identity for the configured team.")
+                  search = shlex.split(quiet_run([security, "list-keychains", "-d", "user"],
+                                                 "Could not read the keychain search list."))
+                  if str(keychain) not in search:
+                      quiet_run([security, "list-keychains", "-d", "user", "-s", keychain, *search],
+                                "Could not add the temporary keychain to the search list.")
+                  auth_file.write_bytes(decode(credentials[api_key_name], api_key_name))
+                  quiet_run(["/usr/bin/xcrun", "notarytool", "store-credentials", profile, "--keychain", keychain,
+                             "--key", auth_file, "--key-id", key_id, "--issuer", issuer],
+                            "Apple rejected the notarization credentials. Check the Team API key, issuer, and permissions.")
+                  auth_file.unlink()
+                  arguments += ["--notary-profile", profile]
+                  environment["TINYDICTATION_CODESIGN_IDENTITY"] = identities[0]
+                  environment["FARI_NOTARY_KEYCHAIN"] = str(keychain)
+              prepared = subprocess.run(arguments, env=environment, check=True, text=True,
+                                        stdout=subprocess.PIPE).stdout.strip()
+              if "\n" in prepared or not (Path(prepared) / "appcast.xml").is_file():
+                  raise SystemExit("Release preparation did not produce the signed appcast.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print(f"directory={prepared}", file=output)
+          finally:
+              if keychain.exists():
+                  subprocess.run([security, "delete-keychain", keychain],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              shutil.rmtree(work)
+          PY
+
+      - name: Clean up temporary signing material
+        if: always()
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/fari-production-signing"
+          keychain="$work/signing.keychain-db"
+          if [[ -f $keychain ]]; then
+            /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || true
           fi
-          prepared=$(scripts/release.sh "${args[@]}" --ad-hoc)
-          printf 'directory=%s\n' "$prepared" >> "$GITHUB_OUTPUT"
+          rm -rf -- "$work"
 
       - name: Upload assets to the draft
         env:
           GH_TOKEN: ${{ github.token }}
+          FARI_DEVELOPER_TEAM_ID: ${{ vars.FARI_DEVELOPER_TEAM_ID }}
+          FARI_STABLE_SIGNING: ${{ vars.FARI_STABLE_SIGNING }}
           PREPARED_DIRECTORY: ${{ steps.prepare.outputs.directory }}
         run: scripts/release.sh draft "$PREPARED_DIRECTORY" --target "$GITHUB_SHA"

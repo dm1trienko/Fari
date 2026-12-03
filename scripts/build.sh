@@ -4,6 +4,8 @@ set -euo pipefail
 project=$(cd "$(dirname "$0")/.." && pwd)
 cd "$project"
 source scripts/app-name.sh
+source scripts/project-signing.sh
+configure_fari_project_signing
 
 local_identity=${TINYDICTATION_LOCAL_SIGN_IDENTITY:-}
 distribution_identity=${TINYDICTATION_CODESIGN_IDENTITY:--}
@@ -139,23 +141,47 @@ mkdir -p "$content/Resources/Giga" "$content/Resources/Runtime"
 /usr/bin/install -m 644 Runtime/giga_worker.py "$content/Resources/Runtime/"
 
 helpers=(fari-mcp fari-media ffmpeg ffprobe)
+project_architectures=(arm64)
+if [[ ${1:-} == --universal ]]; then project_architectures+=(x86_64); fi
 if [[ -n $sparkle_distribution ]]; then
     sparkle="$content/Frameworks/Sparkle.framework"
     sparkle_components="$sparkle/Versions/B"
-    sparkle_sign=(/usr/bin/codesign --force --sign "$distribution_identity" --options runtime)
-    if [[ $distribution_identity == - ]]; then
-        sparkle_sign+=(--timestamp=none)
+    if [[ -n $fari_project_identity ]]; then
+        sparkle_targets=("$sparkle_components/XPCServices/Installer.xpc" "$sparkle_components/XPCServices/Downloader.xpc"
+                         "$sparkle_components/Autoupdate" "$sparkle_components/Updater.app" "$sparkle")
+        sparkle_identifiers=(org.sparkle-project.InstallerLauncher org.sparkle-project.DownloaderService
+                             org.sparkle-project.Autoupdate org.sparkle-project.Sparkle.Updater org.sparkle-project.Sparkle)
+        for index in "${!sparkle_targets[@]}"; do
+            component_flags=()
+            if [[ $index == 1 ]]; then component_flags+=(--preserve-metadata=entitlements); fi
+            fari_project_sign "${sparkle_targets[index]}" "${sparkle_identifiers[index]}" ${component_flags[@]+"${component_flags[@]}"}
+            fari_project_verify "${sparkle_targets[index]}" "${sparkle_identifiers[index]}" "${project_architectures[@]}"
+        done
     else
-        sparkle_sign+=(--timestamp)
+        sparkle_sign=(/usr/bin/codesign --force --sign "$distribution_identity" --options runtime)
+        if [[ $distribution_identity == - ]]; then
+            sparkle_sign+=(--timestamp=none)
+        else
+            sparkle_sign+=(--timestamp)
+        fi
+        "${sparkle_sign[@]}" "$sparkle_components/XPCServices/Installer.xpc"
+        "${sparkle_sign[@]}" --preserve-metadata=entitlements "$sparkle_components/XPCServices/Downloader.xpc"
+        "${sparkle_sign[@]}" "$sparkle_components/Autoupdate"
+        "${sparkle_sign[@]}" "$sparkle_components/Updater.app"
+        "${sparkle_sign[@]}" "$sparkle"
     fi
-    "${sparkle_sign[@]}" "$sparkle_components/XPCServices/Installer.xpc"
-    "${sparkle_sign[@]}" --preserve-metadata=entitlements "$sparkle_components/XPCServices/Downloader.xpc"
-    "${sparkle_sign[@]}" "$sparkle_components/Autoupdate"
-    "${sparkle_sign[@]}" "$sparkle_components/Updater.app"
-    "${sparkle_sign[@]}" "$sparkle"
     /usr/bin/codesign --verify --strict --deep --all-architectures "$sparkle"
 fi
-if [[ -n $local_identity ]]; then
+if [[ -n $fari_project_identity ]]; then
+    # Project certificates do not have the Team ID required by hardened library validation.
+    for binary in "${helpers[@]}"; do
+        helper_id="$bundle_id.${binary#fari-}"
+        fari_project_sign "$content/Helpers/$binary" "$helper_id"
+        fari_project_verify "$content/Helpers/$binary" "$helper_id" "${project_architectures[@]}"
+    done
+    fari_project_sign "$bundle" "$bundle_id" --entitlements Signing.entitlements
+    fari_project_verify "$bundle" "$bundle_id" "${project_architectures[@]}"
+elif [[ -n $local_identity ]]; then
     local_sign=(/usr/bin/codesign --force --sign "$local_identity" --timestamp=none --options runtime)
     "${local_sign[@]}" --identifier "$bundle_id.mcp" "$content/Helpers/fari-mcp"
     team=$(/usr/bin/codesign -d --verbose=4 "$content/Helpers/fari-mcp" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')

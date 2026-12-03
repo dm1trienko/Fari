@@ -26,7 +26,16 @@ def plist(path):
         return plistlib.load(stream)
 
 
-def bundle_metadata(bundle_info, project_info, tag, archive, source, signing):
+def validate_signer(signing, fingerprint):
+    require(signing in {"project", "developer-id", "ad-hoc"}, "Unknown release signing mode.")
+    if signing == "project":
+        require(re.fullmatch(r"[A-F0-9]{64}", fingerprint), "Invalid pinned Fari certificate fingerprint.")
+    else:
+        require(not fingerprint, "Only project signing records a Fari certificate fingerprint.")
+
+
+def bundle_metadata(bundle_info, project_info, tag, archive, source, signing, fingerprint):
+    validate_signer(signing, fingerprint)
     app = plist(bundle_info)
     project = plist(project_info)
     version = app["CFBundleShortVersionString"]
@@ -50,11 +59,14 @@ def bundle_metadata(bundle_info, project_info, tag, archive, source, signing):
         require(public_key == project["SUPublicEDKey"], "The DMG and project have different Sparkle public keys.")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*\.dmg", archive), "Invalid release archive filename.")
     require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", app["LSMinimumSystemVersion"]), "Invalid minimum macOS.")
-    return {
+    metadata = {
         "tag": tag, "version": version, "build": int(build), "archive": archive,
         "minimumSystemVersion": app["LSMinimumSystemVersion"], "publicKey": public_key,
         "bundleIdentifier": app["CFBundleIdentifier"], "sourceCommit": source, "signing": signing,
     }
+    if fingerprint:
+        metadata["projectSignerSHA256"] = fingerprint
+    return metadata
 
 
 def appcast_entries(feed):
@@ -100,14 +112,15 @@ def read_metadata(directory):
     metadata = json.loads((directory / "release.json").read_text(encoding="utf-8"))
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", metadata["tag"]), "Invalid prepared release tag.")
     require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*\.dmg", metadata["archive"]), "Invalid prepared archive name.")
+    validate_signer(metadata["signing"], metadata.get("projectSignerSHA256", ""))
     return metadata
 
 
 def main(argv):
     command, *args = argv
     if command == "metadata":
-        bundle_info, project_info, tag, archive, source, signing = args
-        print(json.dumps(bundle_metadata(Path(bundle_info), Path(project_info), tag, archive, source, signing)))
+        bundle_info, project_info, tag, archive, source, signing, fingerprint = args
+        print(json.dumps(bundle_metadata(Path(bundle_info), Path(project_info), tag, archive, source, signing, fingerprint)))
     elif command in {"signature", "seal", "verify", "newer"}:
         directory = Path(args[0])
         metadata = read_metadata(directory)

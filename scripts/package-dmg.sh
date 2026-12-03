@@ -34,6 +34,27 @@ PY
 }
 trap cleanup EXIT
 
+if [[ -n ${FARI_NOTARY_PROFILE:-} ]]; then
+    [[ ${TINYDICTATION_CODESIGN_IDENTITY:--} != - ]] || {
+        printf 'App notarization requires a Developer ID signing identity.\n' >&2
+        exit 1
+    }
+    notary_args=(--keychain-profile "$FARI_NOTARY_PROFILE")
+    if [[ -n ${FARI_NOTARY_KEYCHAIN:-} ]]; then
+        notary_args+=(--keychain "$FARI_NOTARY_KEYCHAIN")
+    fi
+    app_archive="$staging/$APP_ARTIFACT_NAME-app-notary.zip"
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$app_archive"
+    notary_result=$(/usr/bin/xcrun notarytool submit "$app_archive" "${notary_args[@]}" --wait --output-format json)
+    if ! /usr/bin/jq -e '.status == "Accepted"' <<< "$notary_result" >/dev/null; then
+        printf 'Apple did not accept the Fari app archive for notarization.\n' >&2
+        /usr/bin/jq -r '"Notarization submission: " + (.id // "unknown")' <<< "$notary_result" >&2
+        exit 1
+    fi
+    /usr/bin/xcrun stapler staple "$app" >&2
+    /usr/bin/xcrun stapler validate "$app" >&2
+fi
+
 source="$staging/$APP_ARTIFACT_NAME-source"
 image="$staging/image"
 materials="$image/Материалы"
@@ -123,7 +144,13 @@ mounted=true
 /usr/bin/hdiutil detach -quiet "$mount_dir"
 mounted=false
 /usr/bin/hdiutil convert -quiet "$writable" -format UDZO -imagekey zlib-level=9 -o "$staging/$file"
-if [[ ${TINYDICTATION_CODESIGN_IDENTITY:--} != - ]]; then
+if [[ -n ${FARI_PROJECT_SIGN_IDENTITY:-} ]]; then
+    source scripts/project-signing.sh
+    configure_fari_project_signing
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")
+    fari_project_sign "$staging/$file" "$bundle_id.dmg"
+    fari_project_verify "$staging/$file" "$bundle_id.dmg"
+elif [[ ${TINYDICTATION_CODESIGN_IDENTITY:--} != - ]]; then
     /usr/bin/codesign --force --sign "$TINYDICTATION_CODESIGN_IDENTITY" --timestamp "$staging/$file"
 fi
 /usr/bin/hdiutil verify -quiet "$staging/$file"
