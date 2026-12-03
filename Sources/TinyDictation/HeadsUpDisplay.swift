@@ -1,0 +1,637 @@
+import AppKit
+import SwiftUI
+
+struct DictationAudioOption: Identifiable {
+    let id: String
+    let route: LiveAudioRoute
+    let title: String
+    let symbol: String
+    let selected: Bool
+}
+
+@MainActor
+final class HeadsUpDisplay {
+    private let state = DictationDisplayState()
+    private let panel: DictationPanel
+    private let sourceButtonPanel = DictationPanel.auxiliary(title: "Источник звука")
+    private let sourcePickerPanel = DictationPanel.auxiliary(title: "Выбор источника звука")
+    private var displayGeneration = 0
+    private var noticeDismissal: DispatchWorkItem?
+    private var options: (() -> [DictationAudioOption])?
+    private var chooseSource: ((LiveAudioRoute) -> Void)?
+    private var globalClick: Any?
+    private var localClick: Any?
+
+    init() {
+        panel = DictationPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        panel.contentView = NSHostingView(rootView: DictationDisplay(state: state))
+        panel.title = "Диктовка Fari"
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.ignoresMouseEvents = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.hasShadow = true
+        panel.animationBehavior = .none
+        panel.alphaValue = 0
+        sourceButtonPanel.contentView = DictationMouseView(rootView: DictationSourceButton(
+            state: state, action: { [weak self] in self?.toggleSourcePicker() }
+        ))
+        sourcePickerPanel.contentView = DictationMouseView(rootView: DictationSourcePicker(
+            state: state, dismiss: { [weak self] in self?.dismissSourcePicker() },
+            choose: { [weak self] route in
+                self?.dismissSourcePicker()
+                self?.chooseSource?(route)
+            }
+        ))
+    }
+
+    func show(shortcut: DictationShortcut = .rightOption, mode: DictationActivationMode = .hold) {
+        hideSourceControls()
+        state.reset()
+        state.activationMode = mode
+        state.shortcutHint = shortcut.kind == .option ? "⌥" : shortcut.title
+        state.shortcutDescription = shortcut.title
+        present()
+    }
+
+    func update(committed: String, partial: String) {
+        guard state.phase != .notice else { return }
+        state.update(committed: committed, partial: partial)
+    }
+
+    func setLevel(_ level: Float) {
+        guard state.phase == .listening else { return }
+        state.updateLevel(level)
+    }
+
+    func finishListening() {
+        guard state.phase == .listening else { return }
+        state.phase = .finishing
+        hideSourceControls()
+    }
+
+    func hide() {
+        hideSourceControls()
+        noticeDismissal?.cancel()
+        noticeDismissal = nil
+        guard panel.isVisible else { return }
+        displayGeneration += 1
+        let generation = displayGeneration
+        state.isPresented = false
+        NSAnimationContext.runAnimationGroup({ animation in
+            animation.duration = 0.14
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.displayGeneration == generation else { return }
+                self.panel.orderOut(nil)
+            }
+        })
+    }
+
+    func showMessage(_ text: String) {
+        hideSourceControls()
+        state.reset()
+        state.phase = .notice
+        state.update(committed: text, partial: "")
+        present()
+        let generation = displayGeneration
+        let dismissal = DispatchWorkItem { [weak self] in
+            guard let self, self.displayGeneration == generation else { return }
+            self.hide()
+        }
+        noticeDismissal = dismissal
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6, execute: dismissal)
+    }
+
+    func configureAudioSource(title: String, symbol: String, options: @escaping () -> [DictationAudioOption],
+                              choose: @escaping (LiveAudioRoute) -> Void) {
+        self.options = options
+        chooseSource = choose
+        updateAudioSource(title: title, symbol: symbol)
+        let frame = panel.frame
+        sourceButtonPanel.setFrame(NSRect(x: frame.maxX - 16 - DictationDisplayState.sourceButtonWidth,
+                                          y: frame.maxY - 39,
+                                          width: DictationDisplayState.sourceButtonWidth, height: 26), display: true)
+        sourceButtonPanel.orderFrontRegardless()
+    }
+
+    func updateAudioSource(title: String, symbol: String) {
+        state.audioTitle = title
+        state.audioSymbol = symbol
+    }
+
+    func setAudioSourceChanging(_ changing: Bool) { state.sourceChanging = changing }
+    func showAudioSourceNotice(_ notice: String?) { state.sourceNotice = notice }
+
+    private func toggleSourcePicker() {
+        if sourcePickerPanel.isVisible { dismissSourcePicker(); return }
+        guard state.isPresented, state.phase == .listening, !state.sourceChanging,
+              let choices = options?(), !choices.isEmpty else { return }
+        guard state.phase == .listening else { return }
+        state.audioOptions = choices
+        let anchor = sourceButtonPanel.frame
+        let visible = sourceButtonPanel.screen?.visibleFrame ?? panel.screen?.visibleFrame ?? panel.frame
+        let width = min(CGFloat(278), visible.width - 24)
+        let height = min(CGFloat(304), CGFloat(45 + choices.count * 30), visible.height - 44)
+        let x = min(max(anchor.maxX - width, visible.minX + 8), visible.maxX - width - 8)
+        let y = min(panel.frame.maxY + 8, visible.maxY - height - 8)
+        sourcePickerPanel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        sourcePickerPanel.orderFrontRegardless()
+        globalClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            DispatchQueue.main.async { self?.dismissIfClickedOutside() }
+        }
+        localClick = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            self?.dismissIfClickedOutside()
+            return event
+        }
+    }
+
+    private func dismissIfClickedOutside() {
+        let point = NSEvent.mouseLocation
+        if !sourceButtonPanel.frame.contains(point), !sourcePickerPanel.frame.contains(point) {
+            dismissSourcePicker()
+        }
+    }
+
+    private func dismissSourcePicker() {
+        if let globalClick { NSEvent.removeMonitor(globalClick) }
+        if let localClick { NSEvent.removeMonitor(localClick) }
+        globalClick = nil
+        localClick = nil
+        sourcePickerPanel.orderOut(nil)
+    }
+
+    private func hideSourceControls() {
+        dismissSourcePicker()
+        sourceButtonPanel.orderOut(nil)
+        options = nil
+        chooseSource = nil
+        state.audioOptions = []
+        state.audioTitle = nil
+        state.sourceChanging = false
+    }
+
+    private func present() {
+        noticeDismissal?.cancel()
+        noticeDismissal = nil
+        displayGeneration += 1
+        let wasVisible = panel.isVisible
+        if let frame = displayFrame() {
+            panel.setFrame(frame, display: true)
+        }
+        if !wasVisible {
+            panel.alphaValue = 0
+            state.isPresented = false
+        }
+        panel.orderFrontRegardless()
+        state.isPresented = true
+        NSAnimationContext.runAnimationGroup { animation in
+            animation.duration = 0.16
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    private func displayFrame() -> NSRect? {
+        let cursor = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(cursor) } ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return nil }
+        let width = min(472, visible.width - 36)
+        return NSRect(x: (visible.midX - width / 2).rounded(), y: visible.minY + 40, width: width, height: 138)
+    }
+}
+
+private final class DictationPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    static func auxiliary(title: String) -> DictationPanel {
+        let panel = DictationPanel(
+            contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true
+        )
+        panel.title = title
+        panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.animationBehavior = .none
+        return panel
+    }
+}
+
+private final class DictationMouseView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool { true }
+}
+
+private final class DictationDisplayState: ObservableObject {
+    enum Phase {
+        case listening
+        case finishing
+        case notice
+
+        var title: String {
+            switch self {
+            case .listening: return "Идёт запись"
+            case .finishing: return "Уточняю текст"
+            case .notice: return "Диктовка"
+            }
+        }
+    }
+
+    struct Transcript: Equatable {
+        var committed = ""
+        var partial = ""
+
+        var isEmpty: Bool { committed.isEmpty && partial.isEmpty }
+    }
+
+    static let historyLength = 34
+    static let sourceButtonWidth: CGFloat = 88
+    @Published var phase: Phase = .listening
+    @Published var transcript = Transcript()
+    @Published var levels: [Float] = Array(repeating: 0, count: historyLength)
+    @Published var isPresented = false
+    @Published var shortcutHint = "⌥"
+    @Published var activationMode = DictationActivationMode.hold
+    @Published var shortcutDescription = "Правый ⌥"
+    @Published var audioTitle: String?
+    @Published var audioSymbol = "mic"
+    @Published var audioOptions: [DictationAudioOption] = []
+    @Published var sourceChanging = false
+    @Published var sourceNotice: String?
+    private var smoothedLevel: Float = 0
+
+    func reset() {
+        phase = .listening
+        transcript = Transcript()
+        levels = Array(repeating: 0, count: Self.historyLength)
+        sourceNotice = nil
+        smoothedLevel = 0
+    }
+
+    func update(committed: String, partial: String) {
+        // Only the recent section is visible. The recognizer owns the complete text.
+        let visiblePartial = String(partial.suffix(440))
+        let remainingCharacters = max(0, 440 - visiblePartial.count)
+        let committedTail = committed.suffix(remainingCharacters)
+        let visibleCommitted = committedTail.count < committed.count && !committedTail.isEmpty
+            ? "…" + String(committedTail) : String(committedTail)
+        let next = Transcript(committed: visibleCommitted, partial: visiblePartial)
+        if next != transcript { transcript = next }
+    }
+
+    func updateLevel(_ level: Float) {
+        let bounded = level.isFinite ? min(1, max(0, level)) : 0
+        let response: Float = bounded > smoothedLevel ? 0.72 : 0.34
+        smoothedLevel += (bounded - smoothedLevel) * response
+        levels = Array(levels.dropFirst()) + [smoothedLevel]
+    }
+}
+
+private struct DictationDisplay: View {
+    @ObservedObject var state: DictationDisplayState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private let ink = Color(red: 0.046, green: 0.075, blue: 0.107)
+    private let cyan = Color(red: 0.49, green: 0.93, blue: 1)
+    private let amber = Color(red: 1, green: 0.67, blue: 0.44)
+    private let panelShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+    var body: some View {
+        styledContent
+            .environment(\.colorScheme, .dark)
+            .scaleEffect(reduceMotion || state.isPresented ? 1 : 0.965, anchor: .bottom)
+            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.86), value: state.isPresented)
+    }
+
+    @ViewBuilder
+    private var styledContent: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), !reduceTransparency {
+            content
+                .background { panelShape.fill(ink.opacity(0.42)) }
+                .glassEffect(.regular.tint(ink.opacity(0.56)), in: panelShape)
+        } else {
+            fallbackContent
+        }
+        #else
+        fallbackContent
+        #endif
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            Rectangle()
+                .fill(LinearGradient(
+                    colors: [.clear, cyan.opacity(0.18), .white.opacity(0.12), .clear],
+                    startPoint: .leading, endPoint: .trailing
+                ))
+                .frame(height: 1)
+                .accessibilityHidden(true)
+            transcript
+            if let notice = state.sourceNotice {
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(amber)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var fallbackContent: some View {
+        content
+        .background {
+            panelShape.fill(ink.opacity(reduceTransparency ? 1 : 0.78))
+                .background {
+                    if !reduceTransparency {
+                        panelShape.fill(.regularMaterial)
+                    }
+                }
+        }
+        .overlay {
+            panelShape.strokeBorder(
+                LinearGradient(
+                    colors: [.white.opacity(contrast == .increased ? 0.47 : 0.29), cyan.opacity(0.11)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ),
+                lineWidth: 1
+            )
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 11) {
+            if state.phase != .notice {
+                GlongSprite(pose: state.phase == .finishing ? .review : .listen, animated: state.isPresented)
+                    .frame(width: 33, height: 35)
+                    .rotationEffect(.degrees(reduceMotion || state.phase != .listening ? 0 : -5 * Double(state.levels.last ?? 0)), anchor: .bottom)
+            }
+            statusCapsule
+            Spacer(minLength: 2)
+            if state.phase != .notice {
+                AudioWave(levels: state.levels, tint: cyan, mirrored: !reduceMotion)
+                    .frame(minWidth: 42, maxWidth: 112, minHeight: 22, maxHeight: 22)
+                    .opacity(state.phase == .finishing ? 0.44 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state.phase)
+                    .accessibilityHidden(true)
+            }
+            if state.phase == .listening {
+                HStack(spacing: 5) {
+                    Text(state.activationMode.finishHint)
+                        .font(.system(size: 11))
+                        .fixedSize()
+                    Text(state.shortcutHint)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 21, minHeight: 21)
+                        .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                        }
+                }
+                .foregroundStyle(.white.opacity(0.80))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(state.activationMode.finishHint + " " + state.shortcutDescription + ", чтобы вставить текст")
+            }
+            if state.audioTitle != nil {
+                Color.clear.frame(width: DictationDisplayState.sourceButtonWidth, height: 26)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(height: 26)
+    }
+
+    @ViewBuilder
+    private var statusCapsule: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *), !reduceTransparency {
+            statusContent
+                .glassEffect(.regular.tint((state.phase == .finishing ? cyan : amber).opacity(0.14)), in: Capsule())
+        } else {
+            fallbackStatusCapsule
+        }
+        #else
+        fallbackStatusCapsule
+        #endif
+    }
+
+    private var fallbackStatusCapsule: some View {
+        statusContent
+            .background((state.phase == .finishing ? cyan : amber).opacity(0.14), in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 1) }
+    }
+
+    private var statusContent: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(state.phase == .finishing ? cyan : amber)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(state.phase.title)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(.white.opacity(0.95))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 25)
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { reader in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(transcriptContent)
+                        .font(.system(size: 17, weight: .medium))
+                        .lineSpacing(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.disabled)
+                    Color.clear.frame(height: 1).id("transcript-end")
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 1)
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: state.transcript) { _, _ in
+                reader.scrollTo("transcript-end", anchor: .bottom)
+            }
+        }
+    }
+
+    private var transcriptContent: AttributedString {
+        let transcript = state.transcript
+        guard !transcript.isEmpty else {
+            var placeholder = AttributedString(state.phase == .finishing ? "Собираю расшифровку…" : "Говорите…")
+            placeholder.foregroundColor = .white.opacity(0.59)
+            return placeholder
+        }
+        var committed = AttributedString(transcript.committed)
+        committed.foregroundColor = .white.opacity(0.96)
+        var partial = AttributedString(transcript.partial)
+        partial.foregroundColor = cyan.opacity(0.77)
+        if !transcript.committed.isEmpty, !transcript.partial.isEmpty,
+           transcript.committed.last?.isWhitespace == false, transcript.partial.first?.isWhitespace == false {
+            committed.append(AttributedString(" "))
+        }
+        committed.append(partial)
+        return committed
+    }
+}
+
+private struct DictationSourceButton: View {
+    @ObservedObject var state: DictationDisplayState
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if state.sourceChanging {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: state.audioSymbol)
+                }
+                Text(state.audioTitle ?? "Источник")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 7, weight: .semibold))
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 6)
+            .frame(width: DictationDisplayState.sourceButtonWidth, height: 25)
+            .background(.white.opacity(0.13), in: Capsule())
+            .overlay { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1) }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(state.sourceChanging ? 0.6 : 0.94))
+        .disabled(state.sourceChanging)
+        .accessibilityLabel("Источник звука")
+        .accessibilityValue(state.sourceChanging ? "Подключаю источник" : state.audioTitle ?? "")
+        .help("Сменить источник звука")
+    }
+}
+
+private struct DictationSourcePicker: View {
+    @ObservedObject var state: DictationDisplayState
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let dismiss: () -> Void
+    let choose: (LiveAudioRoute) -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16)
+        VStack(spacing: 7) {
+            HStack {
+                Text("Источник звука")
+                    .font(.system(size: 12, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .accessibilityLabel("Закрыть выбор источника")
+            }
+            .padding(.horizontal, 4)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(state.audioOptions) { option in
+                        Button { choose(option.route) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: option.symbol).frame(width: 15)
+                                Text(option.title)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 4)
+                                if option.selected {
+                                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                }
+                            }
+                            .font(.system(size: 12))
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 27)
+                            .background(.white.opacity(option.selected ? 0.12 : 0.04), in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(option.selected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .padding(9)
+        .foregroundStyle(.white.opacity(0.95))
+        .background {
+            shape.fill(Color(red: 0.08, green: 0.11, blue: 0.15).opacity(reduceTransparency ? 1 : 0.90))
+                .background { if !reduceTransparency { shape.fill(.regularMaterial) } }
+        }
+        .overlay { shape.strokeBorder(.white.opacity(0.21), lineWidth: 1) }
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+private struct AudioWave: View {
+    let levels: [Float]
+    let tint: Color
+    let mirrored: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            guard levels.count > 1 else { return }
+            let center = size.height / 2
+            let width = size.width / Double(levels.count - 1)
+            var baseline = Path()
+            baseline.move(to: CGPoint(x: 0, y: center))
+            baseline.addLine(to: CGPoint(x: size.width, y: center))
+            context.stroke(baseline, with: .color(tint.opacity(0.21)), lineWidth: 1)
+
+            var upper = Path()
+            var lower = Path()
+            for (index, level) in levels.enumerated() {
+                let height = max(0.40, CGFloat(level) * (center - 1.2))
+                let x = width * Double(index)
+                let above = CGPoint(x: x, y: center - height)
+                let below = CGPoint(x: x, y: center + height * 0.82)
+                if index == 0 {
+                    upper.move(to: above)
+                    lower.move(to: below)
+                } else {
+                    upper.addLine(to: above)
+                    lower.addLine(to: below)
+                }
+            }
+            let stroke = StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round)
+            context.stroke(upper, with: .color(tint.opacity(0.96)), style: stroke)
+            if mirrored {
+                context.stroke(lower, with: .color(tint.opacity(0.45)), style: stroke)
+            }
+            if let last = levels.last {
+                let radius = 1.4 + CGFloat(last) * 0.7
+                let dot = CGRect(x: size.width - 2 * radius, y: center - radius, width: 2 * radius, height: 2 * radius)
+                context.fill(Path(ellipseIn: dot), with: .color(tint))
+            }
+        }
+    }
+}

@@ -1,0 +1,48 @@
+Fari is licensed under the GNU General Public License, version 3
+or, at your option, any later version. See LICENSE in the source archive.
+
+This release incorporates tinyASR and its bundled speech model from dkaraush/tinyasr,
+commit 58079749c5b6b7a42b5fba3a7d14f9e65af2baa1.
+https://github.com/dkaraush/tinyasr/tree/58079749c5b6b7a42b5fba3a7d14f9e65af2baa1
+
+The source archive in the DMG includes the tinyASR revision, weights, VAD
+and build scripts in vendor/tinyasr/. tinyASR licenses its engine and
+models under GPL-3.0-or-later. The upstream README attributes its primary
+training data to ESPnet's YODAS v3 (CC BY 3.0) and links the dataset card.
+https://huggingface.co/datasets/espnet/yodas3
+
+The bundled voice activity detector uses Silero VAD (MIT). Its copyright
+and permission notice is in Silero-VAD-MIT.txt in the app resources
+and licenses/Silero-VAD-MIT.txt in the source.
+https://github.com/snakers4/silero-vad/blob/master/LICENSE
+
+The native engine links the Rust standard library. The notices from the
+pinned Rust 1.100.1 distribution are in Rust-stdlib-COPYRIGHT.html in the
+app resources and licenses/Rust-stdlib-COPYRIGHT.html in the source.
+
+The Glong sprite atlas (Assets/Glong.png) is original artwork supplied
+for Fari and is distributed with the project under GPL-3.0-or-later.
+
+Fari includes the FFmpeg and ffprobe command-line tools. See
+FFmpeg-NOTICE.txt and FFmpeg-LGPL-2.1.txt in the app resources;
+the source archive includes the FFmpeg source and build configuration.
+
+Automatic updates use the Sparkle framework. Sparkle and its bundled
+third-party components are covered by Sparkle-LICENSE.txt in the app
+resources and licenses/Sparkle-LICENSE.txt in the Fari source. The full
+upstream source for Sparkle 2.10.1 (including its Xcode project) is at:
+https://github.com/sparkle-project/Sparkle/tree/ab7d71291238df6e0492143b120c9b696a35f603
+
+The source ZIP includes two build-time wheels used to create the Finder
+layout. Both ds_store and mac_alias include their MIT license and copyright
+notice in the wheel's .dist-info/LICENSE.
+
+Optional GigaAM models are installed separately. ai-sage GigaAM-v4 and
+GigaAM Multilingual-v2 use the MIT license (Copyright (c) 2026 Giga).
+https://huggingface.co/ai-sage/GigaAM-v4/tree/180301a192bb45bc2b2ca122e0d4aab24ffe7a96
+https://huggingface.co/ai-sage/GigaAM-Multilingual-v2/tree/c9d7aee4afe99fcc50064ac3ebab35d7db6fbc36
+See licenses/GigaAM-MIT.txt in the source archive.
+
+The GigaAM setup can download uv from Astral, licensed under MIT or
+Apache-2.0. Python and its dependencies are installed separately.
+https://github.com/astral-sh/uv/blob/main/docs/reference/policies/license.md

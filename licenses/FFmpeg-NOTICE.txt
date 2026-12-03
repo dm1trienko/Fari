@@ -1,0 +1,18 @@
+Fari includes the FFmpeg 9.1 command-line tools ffmpeg and ffprobe.
+FFmpeg is developed by the FFmpeg contributors and is licensed under the
+GNU Lesser General Public License, version 2.1 or later. The full license
+is included as FFmpeg-LGPL-2.1.txt.
+
+Fari starts these tools as independent processes. FFmpeg was built from
+unmodified upstream source, with GPL, nonfree and version-3-only options
+disabled. The tools use statically linked FFmpeg libraries and macOS system
+libraries. Fari does not link to FFmpeg libraries.
+
+The exact corresponding source is in vendor/ffmpeg/ffmpeg-9.1.tar.xz in
+the source ZIP next to the application. The same ZIP includes the build
+instructions and flags in scripts/prepare-ffmpeg.sh and the verified source
+checksum and upstream signing fingerprint in scripts/ffmpeg-source.conf.
+
+Upstream source and project information
+https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+https://ffmpeg.org/

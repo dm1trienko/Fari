@@ -1,0 +1,13 @@
+.build/
+dist/
+.DS_Store
+__pycache__/
+*.py[cod]
+*.log
+*.sqlite*
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.local

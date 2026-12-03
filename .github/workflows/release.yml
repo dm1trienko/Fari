@@ -1,0 +1,55 @@
+name: Prepare Fari release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, or leave empty to use v plus the version in Info.plist
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fari-stable-release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.repository == 'dm1trienko/Fari' && github.ref_name == github.event.repository.default_branch
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build Fari Universal
+        env:
+          TINYDICTATION_OUTPUT_DIR: ${{ runner.temp }}/fari-build
+        run: scripts/package-dmg.sh --universal
+
+      - name: Sign the DMG and appcast
+        id: prepare
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+          TINYDICTATION_OUTPUT_DIR: ${{ runner.temp }}/fari-build
+          FARI_RELEASE_OUTPUT_DIR: ${{ runner.temp }}/fari-release
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          test -n "$SPARKLE_PRIVATE_KEY" || { echo "Configure the SPARKLE_PRIVATE_KEY repository secret."; exit 1; }
+          args=(prepare)
+          if [[ -n $REQUESTED_TAG ]]; then args+=("$REQUESTED_TAG"); fi
+          prepared=$(scripts/release.sh "${args[@]}" --ad-hoc)
+          printf 'directory=%s\n' "$prepared" >> "$GITHUB_OUTPUT"
+
+      - name: Upload assets to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARED_DIRECTORY: ${{ steps.prepare.outputs.directory }}
+        run: scripts/release.sh draft "$PREPARED_DIRECTORY" --target "$GITHUB_SHA"

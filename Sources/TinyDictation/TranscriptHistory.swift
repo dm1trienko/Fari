@@ -1,0 +1,406 @@
+import Darwin
+import Foundation
+import SQLite3
+
+enum HistorySource: String, CaseIterable, Hashable, Sendable {
+    case dictation, file, cli, mcp
+}
+
+struct TranscriptEntry: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let source: HistorySource
+    let modelID: String
+    let displayName: String?
+    let text: String
+}
+
+struct TranscriptSummary: Identifiable, Hashable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let source: HistorySource
+    let modelID: String
+    let displayName: String?
+    let preview: String
+}
+
+extension Notification.Name {
+    static let fariTranscriptHistoryChanged = Notification.Name("app.fari.transcript-history.changed")
+}
+
+private struct HistoryError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+// A connection lasts for one operation. GUI, CLI and MCP can use this value from any queue or process.
+struct TranscriptHistory: Sendable {
+    static let shared = TranscriptHistory(url: defaultURL)
+    static let defaultURL: URL = {
+        let files = FileManager.default
+        let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? files.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return support.appendingPathComponent("Fari/history.sqlite3", isDirectory: false)
+    }()
+
+    let url: URL
+    init(url: URL) { self.url = url }
+
+    @discardableResult
+    func append(text: String, source: HistorySource, modelID: String, displayName: String? = nil,
+                id: UUID = UUID(), at timestamp: Date = Date()) throws -> TranscriptEntry {
+        try append(text: text, source: source, modelID: modelID, displayName: displayName,
+                   id: id, at: timestamp, clearingLiveDraft: false)
+    }
+
+    func completeLiveDraft(id: UUID, text: String, modelID: String, at timestamp: Date) throws {
+        _ = try append(text: text, source: .dictation, modelID: modelID, displayName: nil,
+                       id: id, at: timestamp, clearingLiveDraft: true)
+    }
+
+    private func append(text: String, source: HistorySource, modelID: String, displayName: String?,
+                        id: UUID, at timestamp: Date, clearingLiveDraft: Bool) throws -> TranscriptEntry {
+        guard text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }),
+              !modelID.isEmpty, timestamp.timeIntervalSince1970.isFinite else {
+            throw HistoryError("Для сохранения нужны текст, модель и время расшифровки.")
+        }
+        let entry = TranscriptEntry(id: id, timestamp: timestamp, source: source, modelID: modelID,
+                                    displayName: Self.basename(displayName), text: text)
+        let db = try HistoryDatabase(url: url)
+        if clearingLiveDraft { try db.prepareLiveDrafts() }
+        let (saved, changed): (TranscriptEntry, Bool) = try db.transaction {
+            let insert = try db.prepare("""
+                INSERT INTO transcripts (id, timestamp, source, model_id, display_name, text)
+                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                """)
+            try insert.bind(id.uuidString.lowercased(), at: 1)
+            try insert.bind(timestamp.timeIntervalSince1970, at: 2)
+            try insert.bind(source.rawValue, at: 3)
+            try insert.bind(modelID, at: 4)
+            try insert.bind(entry.displayName, at: 5)
+            try insert.bind(text, at: 6)
+            try insert.finish()
+            let inserted = db.changes > 0
+            if clearingLiveDraft { try db.removeLiveDraft(id.uuidString.lowercased()) }
+            if inserted { return (entry, true) }
+            // Retrying the same completion is safe. A different transcript cannot replace an existing ID.
+            guard let existing = try fetch(id: id, in: db), existing.source == source,
+                  existing.modelID == modelID, existing.displayName == entry.displayName, existing.text == text else {
+                throw HistoryError("Этот идентификатор уже принадлежит другой расшифровке.")
+            }
+            return (existing, false)
+        }
+        if changed { notify() }
+        return saved
+    }
+
+    func saveLiveDraft(id: UUID, text: String, modelID: String, startedAt: Date,
+                       ownerPID: Int32, ownerStarted: Int64) throws {
+        let db = try HistoryDatabase(url: url)
+        try db.prepareLiveDrafts()
+        let write = try db.prepare("""
+            INSERT INTO live_transcript_drafts (id, timestamp, model_id, text, owner_pid, owner_start)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text
+            """)
+        try write.bind(id.uuidString.lowercased(), at: 1)
+        try write.bind(startedAt.timeIntervalSince1970, at: 2)
+        try write.bind(modelID, at: 3)
+        try write.bind(text, at: 4)
+        try write.bind(Int64(ownerPID), at: 5)
+        try write.bind(ownerStarted, at: 6)
+        try write.finish()
+    }
+
+    func discardLiveDraft(id: UUID) throws {
+        let db = try HistoryDatabase(url: url)
+        try db.prepareLiveDrafts()
+        try db.removeLiveDraft(id.uuidString.lowercased())
+    }
+
+    func restoreLiveDrafts(ownerIsRunning: (Int32, Int64) -> Bool) throws {
+        let db = try HistoryDatabase(url: url)
+        try db.prepareLiveDrafts()
+        let restored: Bool = try db.transaction {
+            let drafts = try db.prepare("SELECT id, owner_pid, owner_start FROM live_transcript_drafts")
+            var abandoned: [String] = []
+            while try drafts.next() {
+                guard let id = drafts.string(0) else { continue }
+                let pid = sqlite3_column_int(drafts.handle, 1)
+                let started = sqlite3_column_int64(drafts.handle, 2)
+                if !ownerIsRunning(pid, started) { abandoned.append(id) }
+            }
+            var inserted = false
+            for id in abandoned {
+                let insert = try db.prepare("""
+                    INSERT INTO transcripts (id, timestamp, source, model_id, display_name, text)
+                    SELECT id, timestamp, 'dictation', model_id, NULL, text FROM live_transcript_drafts
+                    WHERE id = ? ON CONFLICT(id) DO NOTHING
+                    """)
+                try insert.bind(id, at: 1)
+                try insert.finish()
+                inserted = inserted || db.changes > 0
+                try db.removeLiveDraft(id)
+            }
+            return inserted
+        }
+        if restored { notify() }
+    }
+
+    func page(query: String = "", limit: Int = 50, before: TranscriptSummary? = nil) throws -> [TranscriptSummary] {
+        let db = try HistoryDatabase(url: url)
+        var predicates = [String]()
+        if !query.isEmpty { predicates.append(Self.searchPredicate) }
+        if before != nil { predicates.append("(timestamp, id) < (?, ?)") }
+        let whereClause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, substr(text, 1, 180) FROM transcripts" +
+                                       whereClause + " ORDER BY timestamp DESC, id DESC LIMIT ?")
+        var parameter: Int32 = 1
+        if !query.isEmpty { try statement.bind(query, at: parameter); parameter += 1 }
+        if let before {
+            try statement.bind(before.timestamp.timeIntervalSince1970, at: parameter)
+            try statement.bind(before.id.uuidString.lowercased(), at: parameter + 1)
+            parameter += 2
+        }
+        try statement.bind(Int64(min(200, max(0, limit))), at: parameter)
+        var rows = [TranscriptSummary]()
+        while try statement.next() {
+            let row = try statement.entry()
+            rows.append(TranscriptSummary(id: row.id, timestamp: row.timestamp, source: row.source, modelID: row.modelID,
+                                          displayName: row.displayName, preview: row.text))
+        }
+        return rows
+    }
+
+    func list(query: String = "", limit: Int = 50, offset: Int = 0) throws -> [TranscriptEntry] {
+        let db = try HistoryDatabase(url: url)
+        let filter = query.isEmpty ? "" : " WHERE " + Self.searchPredicate
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text FROM transcripts" +
+                                       filter + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")
+        if !query.isEmpty { try statement.bind(query, at: 1) }
+        let first: Int32 = query.isEmpty ? 1 : 2
+        try statement.bind(Int64(min(100, max(0, limit))), at: first)
+        try statement.bind(Int64(max(0, offset)), at: first + 1)
+        var rows = [TranscriptEntry]()
+        while try statement.next() { rows.append(try statement.entry()) }
+        return rows
+    }
+
+    func fetch(id: UUID) throws -> TranscriptEntry? { try fetch(id: id, in: HistoryDatabase(url: url)) }
+
+    private func fetch(id: UUID, in db: HistoryDatabase) throws -> TranscriptEntry? {
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text FROM transcripts WHERE id = ?")
+        try statement.bind(id.uuidString.lowercased(), at: 1)
+        return try statement.next() ? statement.entry() : nil
+    }
+
+    @discardableResult
+    func delete(id: UUID) throws -> Bool {
+        let db = try HistoryDatabase(url: url)
+        let statement = try db.prepare("DELETE FROM transcripts WHERE id = ?")
+        try statement.bind(id.uuidString.lowercased(), at: 1)
+        try statement.finish()
+        let removed = db.changes > 0
+        if removed { notify() }
+        return removed
+    }
+
+    // SQLite's built-in NOCASE compares ASCII only. fari_contains performs a literal Unicode search,
+    // so percent signs, underscores and backslashes have their ordinary meanings.
+    private static let searchPredicate = "(fari_contains(text, ?1) OR fari_contains(display_name, ?1))"
+
+    private static func basename(_ value: String?) -> String? {
+        guard var value, !value.isEmpty else { return nil }
+        if value.hasPrefix("file:"), let file = URL(string: value), file.isFileURL { value = file.path }
+        let component = value.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init)
+        guard let component, !component.isEmpty, component != ".", component != ".." else { return nil }
+        return component
+    }
+
+    private func notify() {
+        DistributedNotificationCenter.default().postNotificationName(.fariTranscriptHistoryChanged, object: nil,
+                                                                    userInfo: nil, deliverImmediately: true)
+    }
+}
+
+private let transientText = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+private final class HistoryDatabase {
+    private static let creationLock = NSLock()
+    private let handle: OpaquePointer
+    var changes: Int32 { sqlite3_changes(handle) }
+
+    init(url: URL) throws {
+        guard url.isFileURL else { throw HistoryError("Для истории нужен локальный файл.") }
+        try Self.creationLock.withLock { try Self.createPrivateFile(url) }
+        var database: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        // macOS aliases /var to /private/var. Resolve parent directories while continuing to
+        // reject a symlink at the database itself.
+        guard let parent = realpath(url.deletingLastPathComponent().path, nil) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
+        }
+        defer { free(parent) }
+        let path = String(cString: parent) + "/" + url.lastPathComponent
+        let code = sqlite3_open_v2(path, &database, flags, nil)
+        guard code == SQLITE_OK, let database else {
+            let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite \(code)"
+            if let database { sqlite3_close(database) }
+            throw HistoryError("Не удалось открыть историю. \(message)")
+        }
+        handle = database
+        try check(sqlite3_busy_timeout(database, 5000))
+        try installSearchFunction()
+        let version = try schemaVersion()
+        if version == 0 { try initializeSchema() }
+        else if version != 1 { throw HistoryError("Эта история создана более новой версией Fari.") }
+        try execute("PRAGMA synchronous=FULL")
+        try execute("PRAGMA secure_delete=ON")
+    }
+
+    deinit { sqlite3_close_v2(handle) }
+
+    private static func createPrivateFile(_ url: URL) throws {
+        let files = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Closing any unrelated descriptor for an already-open SQLite file can drop POSIX locks
+        // held by another connection in this process. Only open a file descriptor when creating it.
+        let fd = Darwin.open(url.path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        if fd >= 0 { Darwin.close(fd); return }
+        guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else {
+            throw HistoryError("История должна быть обычным файлом текущего пользователя.")
+        }
+        if info.st_mode & 0o777 != 0o600, fchmodat(AT_FDCWD, url.path, 0o600, AT_SYMLINK_NOFOLLOW) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+        }
+    }
+
+    // Only the first opener creates the schema. BEGIN IMMEDIATE serializes two simultaneous first launches.
+    private func initializeSchema() throws {
+        for attempt in 0..<4 {
+            let code = sqlite3_exec(handle, "PRAGMA journal_mode=WAL", nil, nil, nil)
+            if code == SQLITE_OK { break }
+            if (code == SQLITE_BUSY || code == SQLITE_LOCKED) && attempt < 3 {
+                Thread.sleep(forTimeInterval: 0.025 * Double(attempt + 1))
+            } else { try check(code) }
+        }
+        try transaction {
+            let current = try schemaVersion()
+            if current == 1 { return }
+            guard current == 0 else { throw HistoryError("Эта история создана более новой версией Fari.") }
+            try execute("""
+                CREATE TABLE transcripts (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    timestamp REAL NOT NULL,
+                    source TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    display_name TEXT,
+                    text TEXT NOT NULL
+                );
+                CREATE INDEX transcripts_chronological ON transcripts(timestamp DESC, id DESC);
+                PRAGMA user_version=1;
+                """)
+        }
+    }
+
+    private func schemaVersion() throws -> Int32 {
+        let statement = try prepare("PRAGMA user_version")
+        guard try statement.next() else { throw HistoryError("SQLite не вернул версию истории.") }
+        return sqlite3_column_int(statement.handle, 0)
+    }
+
+    private func installSearchFunction() throws {
+        let result = sqlite3_create_function_v2(handle, "fari_contains", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC,
+                                                nil, { context, count, values in
+            guard count == 2, let values,
+                  let haystack = sqliteValueText(values[0]), let needle = sqliteValueText(values[1]) else {
+                sqlite3_result_int(context, 0); return
+            }
+            let found = haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            sqlite3_result_int(context, found ? 1 : 0)
+        }, nil, nil, nil)
+        try check(result)
+    }
+
+    func transaction<T>(_ block: () throws -> T) throws -> T {
+        try execute("BEGIN IMMEDIATE")
+        do { let value = try block(); try execute("COMMIT"); return value }
+        catch { try? execute("ROLLBACK"); throw error }
+    }
+
+    func prepare(_ sql: String) throws -> HistoryStatement {
+        var statement: OpaquePointer?
+        try check(sqlite3_prepare_v2(handle, sql, -1, &statement, nil))
+        guard let statement else { throw HistoryError("Не удалось подготовить запрос истории.") }
+        return HistoryStatement(database: self, handle: statement)
+    }
+
+    func prepareLiveDrafts() throws {
+        try execute("""
+            PRAGMA fullfsync=ON;
+            CREATE TABLE IF NOT EXISTS live_transcript_drafts (
+                id TEXT PRIMARY KEY NOT NULL,
+                timestamp REAL NOT NULL,
+                model_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                owner_pid INTEGER NOT NULL,
+                owner_start INTEGER NOT NULL
+            )
+            """)
+    }
+
+    func removeLiveDraft(_ id: String) throws {
+        let remove = try prepare("DELETE FROM live_transcript_drafts WHERE id = ?")
+        try remove.bind(id, at: 1)
+        try remove.finish()
+    }
+
+    private func execute(_ sql: String) throws { try check(sqlite3_exec(handle, sql, nil, nil, nil)) }
+    func check(_ code: Int32) throws {
+        guard code == SQLITE_OK else { throw HistoryError("Ошибка истории SQLite \(code). \(String(cString: sqlite3_errmsg(handle)))") }
+    }
+}
+
+private func sqliteValueText(_ cell: OpaquePointer?) -> String? {
+    guard let cell, sqlite3_value_type(cell) != SQLITE_NULL, let pointer = sqlite3_value_text(cell) else { return nil }
+    return String(decoding: UnsafeBufferPointer(start: pointer, count: Int(sqlite3_value_bytes(cell))), as: UTF8.self)
+}
+
+private final class HistoryStatement {
+    private let database: HistoryDatabase
+    let handle: OpaquePointer
+    init(database: HistoryDatabase, handle: OpaquePointer) { self.database = database; self.handle = handle }
+    deinit { sqlite3_finalize(handle) }
+
+    func bind(_ text: String?, at index: Int32) throws {
+        guard let text else { try database.check(sqlite3_bind_null(handle, index)); return }
+        let size = text.utf8.count
+        guard size <= Int(Int32.max) else { throw HistoryError("Текст слишком велик для SQLite.") }
+        try text.withCString { try database.check(sqlite3_bind_text(handle, index, $0, Int32(size), transientText)) }
+    }
+    func bind(_ value: Double, at index: Int32) throws { try database.check(sqlite3_bind_double(handle, index, value)) }
+    func bind(_ value: Int64, at index: Int32) throws { try database.check(sqlite3_bind_int64(handle, index, value)) }
+    func next() throws -> Bool {
+        let result = sqlite3_step(handle)
+        if result == SQLITE_ROW { return true }
+        if result == SQLITE_DONE { return false }
+        try database.check(result)
+        return false
+    }
+    func finish() throws {
+        guard try !next() else { throw HistoryError("Неожиданный результат операции с историей.") }
+    }
+
+    func entry() throws -> TranscriptEntry {
+        guard let id = string(0).flatMap(UUID.init(uuidString:)), let code = string(2), let source = HistorySource(rawValue: code),
+              let modelID = string(3), let text = string(5) else { throw HistoryError("Повреждена запись истории.") }
+        return TranscriptEntry(id: id, timestamp: Date(timeIntervalSince1970: sqlite3_column_double(handle, 1)),
+                               source: source, modelID: modelID, displayName: string(4), text: text)
+    }
+    func string(_ index: Int32) -> String? {
+        guard sqlite3_column_type(handle, index) != SQLITE_NULL, let pointer = sqlite3_column_text(handle, index) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: Int(sqlite3_column_bytes(handle, index))), as: UTF8.self)
+    }
+}
