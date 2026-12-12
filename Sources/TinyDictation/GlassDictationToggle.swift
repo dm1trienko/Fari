@@ -36,7 +36,7 @@ private struct GlassSwitch: View {
             track
         }
         .opacity(enabled ? 1 : 0.5)
-        .focusable(enabled)
+        .focusable(enabled, interactions: .activate)
         .focused($focused)
         .focusEffectDisabled()
         .onKeyPress(.space) {
@@ -57,9 +57,9 @@ private struct GlassSwitch: View {
         )
         return ZStack {
             Capsule().fill(.secondary.opacity(0.25))
-            Capsule().fill(Color.accentColor.opacity(0.83 * Double(pose.progress)))
+            Capsule().fill(StudioColor.accent.opacity(Double(pose.progress)))
             Circle()
-                .fill(.white.opacity(0.32))
+                .fill(.white.opacity(0.95))
                 .frame(width: 19, height: 19)
                 .glassEffect(.regular.tint(.white.opacity(0.20)), in: Circle())
                 .scaleEffect(x: pose.scaleX, y: pose.scaleY)

@@ -13,7 +13,7 @@ struct HotKeyCheck {
             actions.append(action)
             switch action {
             case .pressed: active = true
-            case .released, .cancelled: active = false
+            case .released, .cancelled, .interrupted: active = false
             case .toggled: active.toggle()
             }
         }
@@ -115,7 +115,7 @@ struct HotKeyCheck {
         tapOption()
         verify("tap after resume starts normally", [.toggled], active: true)
         send(.tapDisabledByTimeout, 0)
-        verify("interrupted event tap cancels latched recording", [.cancelled], active: false)
+        verify("interrupted event tap preserves latched recording", [.interrupted], active: false)
         send(.flagsChanged, 61, right)
         send(.tapDisabledByUserInput, 0)
         send(.flagsChanged, 61)

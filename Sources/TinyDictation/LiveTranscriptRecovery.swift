@@ -11,7 +11,8 @@ final class LiveTranscriptRecovery {
         var savedText: String?
         var nextWriteAt: TimeInterval = 0
         var writing = false
-        var attemptedWrite = false
+        let audio: DictationAudio?
+        let temporary: Bool
     }
 
     private let history: TranscriptHistory
@@ -27,15 +28,37 @@ final class LiveTranscriptRecovery {
         self.queue = queue
     }
 
-    func restoreAtLaunch() {
+    struct Outcome: Sendable {
+        let saved: Bool
+        let pending: Bool
+        let warning: String?
+    }
+
+    var latestText: String? { session?.latestText }
+
+    func restoreAtLaunch(completion: @escaping @MainActor (String?) -> Void = { _ in }) {
         queue.async { [history] in
-            // A second Fari instance may share this database with a recording in progress.
-            try? history.restoreLiveDrafts { pid, started in Self.startTime(for: pid) == started }
+            do {
+                // A second Fari instance may share this database with a recording in progress.
+                try history.restoreLiveDrafts { pid, started in Self.startTime(for: pid) == started }
+                Task { @MainActor in completion(nil) }
+            } catch {
+                Task { @MainActor in completion(error.localizedDescription) }
+            }
         }
     }
 
-    func begin(id: UUID, modelID: String) {
-        session = Session(id: id, modelID: modelID, startedAt: Date())
+    func begin(id: UUID, modelID: String, audio: DictationAudio? = nil, temporary: Bool = false) {
+        let startedAt = Date()
+        audio?.remember(modelID: modelID, temporary: temporary)
+        session = Session(id: id, modelID: modelID, startedAt: startedAt, audio: audio, temporary: temporary)
+        // Register the recording even before the first word. The engine may never start.
+        if audio != nil, let ownerStarted {
+            queue.async { [history, ownerPID] in
+                try? history.saveLiveDraft(id: id, text: "", modelID: modelID, startedAt: startedAt,
+                                           ownerPID: ownerPID, ownerStarted: ownerStarted, temporary: temporary)
+            }
+        }
     }
 
     func update(_ text: String, id: UUID) {
@@ -46,28 +69,50 @@ final class LiveTranscriptRecovery {
         scheduleWrite()
     }
 
-    // The final history transaction clears the snapshot in the same commit as the finished text.
-    func finish(id: UUID) {
-        guard session?.id == id else { return }
+    /// One finalization path for normal stop, Escape, engine failure, sleep and quit.
+    /// The caller closes the capture gate before entering here. All database work is
+    /// serialized with the live snapshots and the optional style pass.
+    func complete(id: UUID, final: String?, state: DictationState?, needsRetry: Bool,
+                  completion: @escaping @MainActor (Outcome) -> Void) {
+        guard let session, session.id == id else { return }
         scheduledWrite?.cancel()
         scheduledWrite = nil
-        session = nil
-    }
-
-    func cancel(id: UUID) {
-        guard let session, session.id == id else { return }
-        finish(id: id)
-        if session.attemptedWrite {
-            queue.async { [history] in try? history.discardLiveDraft(id: id) }
-        }
-    }
-
-    func interrupt(id: UUID) {
-        guard let session, session.id == id else { return }
-        finish(id: id)
-        guard let text = session.latestText else { return }
+        self.session = nil
+        let recognized = final?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = recognized.isEmpty ? session.latestText ?? "" : recognized
+        let stopped = Date()
         queue.async { [history] in
-            try? history.completeLiveDraft(id: id, text: text, modelID: session.modelID, at: session.startedAt)
+            var hasAudio = false
+            var warning: String?
+            if let audio = session.audio {
+                do { hasAudio = try audio.finish() }
+                catch {
+                    hasAudio = (try? DictationAudio.repair(id: id, directory: history.recordingsDirectory)) == true
+                    warning = hasAudio ? "Сохранилась только часть аудио" : "Не удалось сохранить аудио"
+                }
+            }
+            // A truncated audio prefix cannot supersede a longer partial transcript.
+            let incomplete = warning != nil && !text.isEmpty && (needsRetry || recognized.isEmpty)
+            let pending = hasAudio && !incomplete && (needsRetry || recognized.isEmpty)
+            let saved = hasAudio || !text.isEmpty
+            do {
+                if saved {
+                    try history.completeLiveDraft(id: id, text: text, modelID: session.modelID, at: stopped,
+                                                  state: state, pending: pending, temporary: session.temporary && !incomplete)
+                    // Never delete the only copy before SQLite has committed the original.
+                    if session.temporary && hasAudio && !pending && !incomplete, let url = history.recordingURL(id: id) {
+                        do { try FileManager.default.removeItem(at: url) }
+                        catch { warning = "Не удалось удалить временный звук" }
+                    }
+                } else {
+                    try history.discardLiveDraft(id: id)
+                }
+                let result = Outcome(saved: saved, pending: pending, warning: warning)
+                Task { @MainActor in completion(result) }
+            } catch {
+                let result = Outcome(saved: false, pending: false, warning: "Не удалось сохранить в истории")
+                Task { @MainActor in completion(result) }
+            }
         }
     }
 
@@ -87,11 +132,11 @@ final class LiveTranscriptRecovery {
         }
 
         self.session?.writing = true
-        self.session?.attemptedWrite = true
         queue.async { [weak self, history, ownerPID] in
             let saved = (try? history.saveLiveDraft(id: session.id, text: text,
                                                     modelID: session.modelID, startedAt: session.startedAt,
-                                                    ownerPID: ownerPID, ownerStarted: ownerStarted)) != nil
+                                                    ownerPID: ownerPID, ownerStarted: ownerStarted,
+                                                    temporary: session.temporary)) != nil
             Task { @MainActor [weak self] in
                 self?.writeFinished(id: session.id, text: text, saved: saved)
             }

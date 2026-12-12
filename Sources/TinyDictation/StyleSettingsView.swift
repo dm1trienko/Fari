@@ -25,6 +25,12 @@ final class StyleSettingsState: ObservableObject {
         presented = true
     }
 
+    func editRules(_ text: String) {
+        guard text != draftRules else { return }
+        draftRules = text
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftStyle = .personal }
+    }
+
     func save() {
         let edited = StyleProfile(style: draftStyle, rules: draftRules)
         StylePreferences.save(edited)
@@ -114,8 +120,38 @@ struct StyleSettingsSheet: ViewModifier {
 }
 
 @MainActor
+private final class StylePreview: ObservableObject {
+    let example = "привет можешь отправить мне отчет до завтра"
+    @Published var id: UUID?
+    @Published var result: String?
+    var running: Bool { id != nil && result == nil }
+
+    func reset() {
+        id = nil
+        result = nil
+    }
+
+    func start() {
+        result = nil
+        id = UUID()
+    }
+
+    func run(profile: StyleProfile) async {
+        guard let token = id else { return }
+        do {
+            let edit = try await TranscriptStyling.edit(example, profile: profile, progress: { _ in })
+            guard id == token, !Task.isCancelled else { return }
+            result = edit.feedback ?? edit.text
+        } catch {
+            if id == token && !Task.isCancelled { result = error.localizedDescription }
+        }
+    }
+}
+
+@MainActor
 private struct StyleSettingsView: View {
     @ObservedObject var settings: StyleSettingsState
+    @StateObject private var sample = StylePreview()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -125,13 +161,21 @@ private struct StyleSettingsView: View {
                 Picker("Стиль диктовки", selection: $settings.draftStyle) {
                     ForEach(TranscriptStyle.allCases) { style in Text(style.title).tag(style) }
                 }
-                .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                .pickerStyle(.segmented).labelsHidden().controlSize(.regular)
                 .accessibilityIdentifier("fari.style.liveMode")
                 Text(explanation).font(.callout).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 7) {
-                Text("Правила для «Мой стиль»").font(.headline)
-                TextEditor(text: $settings.draftRules)
+                HStack {
+                    Text("Личные правила").font(.headline)
+                    Spacer()
+                    if settings.draftStyle != .personal && hasRules {
+                        Button("Применять мои правила") { settings.draftStyle = .personal }
+                            .buttonStyle(.link).tint(StudioColor.accent)
+                            .accessibilityIdentifier("fari.style.enableRules")
+                    }
+                }
+                TextEditor(text: Binding(get: { settings.draftRules }, set: { settings.editRules($0) }))
                     .font(.body).scrollContentBackground(.hidden).padding(5)
                     .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
                     .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.22)) }
@@ -141,11 +185,16 @@ private struct StyleSettingsView: View {
                 if rulesTooLong {
                     Text("Правила занимают \(settings.draftRules.utf8.count) байт. Максимум \(TranscriptStyling.maximumRuleBytes).")
                         .font(.caption).foregroundStyle(Color(nsColor: .systemRed))
+                } else if settings.draftStyle != .personal && hasRules {
+                    Text("Правила сохранятся, но в этом режиме не применяются.")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Например, «Пиши короткими абзацами. Сохраняй мои обращения на ты».")
+                    Text(hasRules ? "Для отключения выбери «Исходный текст». Правила сохранятся."
+                                  : "Например, «Пиши короткими абзацами, обращайся на вы».")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if settings.draftStyle != .original && settings.installed { preview }
             Divider()
             model
             HStack {
@@ -154,11 +203,14 @@ private struct StyleSettingsView: View {
                     .dictationButton().keyboardShortcut(.cancelAction)
                 Button("Сохранить", action: settings.save)
                     .dictationButton(prominent: true).keyboardShortcut(.defaultAction)
-                    .disabled(settings.removing || rulesTooLong)
+                    .disabled(settings.removing || (settings.draftStyle == .personal && rulesTooLong))
             }
         }
         .padding(22)
         .frame(width: 475, alignment: .leading)
+        .onChange(of: settings.draftStyle) { sample.reset() }
+        .onChange(of: settings.draftRules) { sample.reset() }
+        .onChange(of: settings.installed) { sample.reset() }
         .alert("Удалить модель редактора?", isPresented: $settings.confirmRemoval) {
             Button("Удалить", role: .destructive, action: settings.remove)
             Button("Отмена", role: .cancel) {}
@@ -168,6 +220,34 @@ private struct StyleSettingsView: View {
     }
 
     private var rulesTooLong: Bool { settings.draftRules.utf8.count > TranscriptStyling.maximumRuleBytes }
+    private var hasRules: Bool { !settings.draftRules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Пример").font(.headline)
+                Spacer()
+                if sample.running {
+                    ProgressView().controlSize(.small)
+                    Button("Отменить", action: sample.reset).dictationButton()
+                } else {
+                    Button("Проверить стиль", action: sample.start)
+                        .dictationButton()
+                        .disabled(settings.removing || (settings.draftStyle == .personal && rulesTooLong))
+                        .accessibilityIdentifier("fari.style.test")
+                }
+            }
+            Text(sample.example).font(.callout).foregroundStyle(.secondary)
+            if let result = sample.result {
+                Text(verbatim: result).font(.body).textSelection(.enabled).lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("fari.style.result")
+            }
+        }
+        .task(id: sample.id) {
+            await sample.run(profile: StyleProfile(style: settings.draftStyle, rules: settings.draftRules))
+        }
+    }
 
     private var explanation: String {
         switch settings.draftStyle {
@@ -210,7 +290,7 @@ private struct StyleSettingsView: View {
                     .help("Показать файл модели в Finder")
                     .accessibilityLabel("Показать файл модели в Finder")
                     Button(settings.removing ? "Удаление…" : "Удалить…") { settings.confirmRemoval = true }
-                        .dictationButton().disabled(settings.removing)
+                        .dictationButton().disabled(settings.removing || sample.running)
                 } else {
                     Button("Скачать модель", action: settings.install).dictationButton()
                         .disabled(!StyleRuntime.isSupported)

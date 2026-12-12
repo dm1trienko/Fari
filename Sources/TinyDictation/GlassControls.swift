@@ -33,14 +33,14 @@ private struct FariGlassButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: prominent ? 13 : 12, weight: .semibold))
-            .foregroundStyle(Color(nsColor: .labelColor))
+            .font(.system(size: prominent ? 13 : 12, weight: prominent ? .semibold : .medium))
+            .foregroundStyle(prominent ? StudioColor.onAccent : StudioColor.ink)
             .lineLimit(1)
             .padding(.horizontal, prominent ? 17 : 12)
             .frame(minHeight: prominent ? 34 : 29)
             .contentShape(Capsule())
-            .glassEffect(prominent ? .regular.tint(.mint.opacity(0.35)) : .regular,
-                         in: Capsule())
+            .background(prominent ? StudioColor.accent : .clear, in: Capsule())
+            .glassEffect(prominent ? .regular.tint(StudioColor.accent) : .regular, in: Capsule())
             .glassRim(prominent: prominent)
             .modifier(ElasticButtonMotion(pressed: configuration.isPressed))
             .opacity(enabled ? 1 : 0.43)
@@ -267,19 +267,21 @@ private final class ButtonPointerRouter {
 
 private struct FariGlassRim: ViewModifier {
     let prominent: Bool
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    func body(content: Content) -> some View {
-        let dark = scheme == .dark
-        let edge = LinearGradient(
-            colors: [.white.opacity(dark ? 0.38 : 0.90), Color(nsColor: .labelColor).opacity(dark ? 0.09 : 0.18)],
-            startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-        return content.overlay {
-            Capsule().strokeBorder(edge, lineWidth: 0.8).allowsHitTesting(false)
+    @ViewBuilder func body(content: Content) -> some View {
+        // Liquid Glass already outlines the control. Add a rim only when the system
+        // material is absent or the user requests stronger separation.
+        if #available(macOS 26, *), !reduceTransparency, contrast != .increased {
+            content
+        } else {
+            content.overlay {
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(contrast == .increased ? 0.48 : (prominent ? 0.20 : 0.12)),
+                                  lineWidth: contrast == .increased ? 1.5 : 0.75)
+                    .allowsHitTesting(false)
+            }
         }
-        .shadow(color: .black.opacity(reduceTransparency ? 0 : dark ? 0.28 : 0.13),
-                radius: prominent ? 5 : 3, x: 0, y: 2)
     }
 }

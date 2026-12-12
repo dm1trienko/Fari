@@ -30,6 +30,9 @@ struct TranscriptEntry: Identifiable, Hashable, Sendable {
     let styledText: String?
     let styleName: String?
     let hasTimecodes: Bool
+    var dictationState: DictationState?
+    var pendingAudio = false
+    var temporaryAudio = false
 
     init(id: UUID, timestamp: Date, source: HistorySource, modelID: String, displayName: String?, text: String,
          styledText: String? = nil, styleName: String? = nil, hasTimecodes: Bool = false) {
@@ -54,6 +57,8 @@ struct TranscriptSummary: Identifiable, Hashable, Sendable {
     let modelID: String
     let displayName: String?
     let preview: String
+    var dictationState: DictationState?
+    var pendingAudio = false
 }
 
 extension Notification.Name {
@@ -85,9 +90,20 @@ struct TranscriptHistory: Sendable {
                    id: id, at: timestamp, clearingLiveDraft: false)
     }
 
-    func completeLiveDraft(id: UUID, text: String, modelID: String, at timestamp: Date) throws {
+    var recordingsDirectory: URL { url.deletingLastPathComponent().appendingPathComponent("Recordings", isDirectory: true) }
+
+    func recordingURL(id: UUID) -> URL? {
+        let file = DictationAudio.url(id: id, directory: recordingsDirectory)
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == geteuid(), info.st_size > 44 else { return nil }
+        return file
+    }
+
+    func completeLiveDraft(id: UUID, text: String, modelID: String, at timestamp: Date,
+                           state: DictationState? = nil, pending: Bool = false, temporary: Bool = false) throws {
         _ = try append(text: text, source: .dictation, modelID: modelID, displayName: nil,
-                       id: id, at: timestamp, clearingLiveDraft: true)
+                       id: id, at: timestamp, clearingLiveDraft: true, state: state, pending: pending, temporary: temporary)
     }
 
     func saveStyle(id: UUID, text: String, styleName: String) throws {
@@ -168,8 +184,10 @@ struct TranscriptHistory: Sendable {
     }
 
     private func append(text: String, source: HistorySource, modelID: String, displayName: String?,
-                        id: UUID, at timestamp: Date, clearingLiveDraft: Bool) throws -> TranscriptEntry {
-        guard text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }),
+                        id: UUID, at timestamp: Date, clearingLiveDraft: Bool, state: DictationState? = nil,
+                        pending: Bool = false, temporary: Bool = false) throws -> TranscriptEntry {
+        guard text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) })
+                || (clearingLiveDraft && recordingURL(id: id) != nil),
               !modelID.isEmpty, timestamp.timeIntervalSince1970.isFinite else {
             throw HistoryError("Для сохранения нужны текст, модель и время расшифровки.")
         }
@@ -179,8 +197,8 @@ struct TranscriptHistory: Sendable {
         if clearingLiveDraft { try db.prepareLiveDrafts() }
         let (saved, changed): (TranscriptEntry, Bool) = try db.transaction {
             let insert = try db.prepare("""
-                INSERT INTO transcripts (id, timestamp, source, model_id, display_name, text)
-                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+                INSERT INTO transcripts (id, timestamp, source, model_id, display_name, text, dictation_state, pending_audio, temporary_audio)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
                 """)
             try insert.bind(id.uuidString.lowercased(), at: 1)
             try insert.bind(timestamp.timeIntervalSince1970, at: 2)
@@ -188,6 +206,9 @@ struct TranscriptHistory: Sendable {
             try insert.bind(modelID, at: 4)
             try insert.bind(entry.displayName, at: 5)
             try insert.bind(text, at: 6)
+            try insert.bind(state?.rawValue, at: 7)
+            try insert.bind(Int64(pending ? 1 : 0), at: 8)
+            try insert.bind(Int64(temporary ? 1 : 0), at: 9)
             try insert.finish()
             let inserted = db.changes > 0
             if clearingLiveDraft { try db.removeLiveDraft(id.uuidString.lowercased()) }
@@ -204,12 +225,12 @@ struct TranscriptHistory: Sendable {
     }
 
     func saveLiveDraft(id: UUID, text: String, modelID: String, startedAt: Date,
-                       ownerPID: Int32, ownerStarted: Int64) throws {
+                       ownerPID: Int32, ownerStarted: Int64, temporary: Bool = false) throws {
         let db = try HistoryDatabase(url: url)
         try db.prepareLiveDrafts()
         let write = try db.prepare("""
-            INSERT INTO live_transcript_drafts (id, timestamp, model_id, text, owner_pid, owner_start)
-            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text
+            INSERT INTO live_transcript_drafts (id, timestamp, model_id, text, owner_pid, owner_start, temporary_audio)
+            VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text
             """)
         try write.bind(id.uuidString.lowercased(), at: 1)
         try write.bind(startedAt.timeIntervalSince1970, at: 2)
@@ -217,6 +238,7 @@ struct TranscriptHistory: Sendable {
         try write.bind(text, at: 4)
         try write.bind(Int64(ownerPID), at: 5)
         try write.bind(ownerStarted, at: 6)
+        try write.bind(Int64(temporary ? 1 : 0), at: 7)
         try write.finish()
     }
 
@@ -239,20 +261,106 @@ struct TranscriptHistory: Sendable {
                 if !ownerIsRunning(pid, started) { abandoned.append(id) }
             }
             var inserted = false
-            for id in abandoned {
+            for key in abandoned {
+                guard let id = UUID(uuidString: key) else { continue }
+                let audio: Bool
+                do { audio = try DictationAudio.repair(id: id, directory: recordingsDirectory) }
+                catch let error as POSIXError where error.code == .EWOULDBLOCK { continue }
+                catch { audio = recordingURL(id: id) != nil }
                 let insert = try db.prepare("""
-                    INSERT INTO transcripts (id, timestamp, source, model_id, display_name, text)
-                    SELECT id, timestamp, 'dictation', model_id, NULL, text FROM live_transcript_drafts
-                    WHERE id = ? ON CONFLICT(id) DO NOTHING
+                    INSERT INTO transcripts (id, timestamp, source, model_id, display_name, text, dictation_state, pending_audio, temporary_audio)
+                    SELECT id, timestamp, 'dictation', model_id, NULL, text, 'interrupted', ?2, temporary_audio
+                    FROM live_transcript_drafts WHERE id = ?1 AND (length(text) > 0 OR ?2) ON CONFLICT(id) DO NOTHING
                     """)
-                try insert.bind(id, at: 1)
+                try insert.bind(key, at: 1)
+                try insert.bind(Int64(audio ? 1 : 0), at: 2)
                 try insert.finish()
                 inserted = inserted || db.changes > 0
-                try db.removeLiveDraft(id)
+                try db.removeLiveDraft(key)
             }
             return inserted
         }
         if restored { notify() }
+        try reconcileRecordings(in: db)
+    }
+
+    // A kill can fall between the first audio packet and the first SQLite transaction,
+    // or between a durable transcript commit and unlinking its temporary audio.
+    private func reconcileRecordings(in db: HistoryDatabase) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: recordingsDirectory.path) else { return }
+        let urls = try files.contentsOfDirectory(at: recordingsDirectory, includingPropertiesForKeys: [.creationDateKey])
+        for file in urls where file.pathExtension == "wav" {
+            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  file.lastPathComponent == id.uuidString.lowercased() + ".wav" else { continue }
+            let key = id.uuidString.lowercased()
+            let restored = try db.transaction { () -> Bool in
+                let draft = try db.prepare("SELECT 1 FROM live_transcript_drafts WHERE id = ?")
+                try draft.bind(key, at: 1)
+                if try draft.next() { return false }
+                let saved = try db.prepare("SELECT temporary_audio, pending_audio FROM transcripts WHERE id = ?")
+                try saved.bind(key, at: 1)
+                if try saved.next() {
+                    if sqlite3_column_int(saved.handle, 0) != 0 && sqlite3_column_int(saved.handle, 1) == 0 {
+                        try files.removeItem(at: file)
+                    }
+                    return false
+                }
+                let date = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
+                // repair takes a nonblocking file lock, so it leaves other Fari sessions alone.
+                guard (try? DictationAudio.repair(id: id, directory: recordingsDirectory)) == true else { return false }
+                let info = DictationAudio.recoveryInfo(at: file)
+                let insert = try db.prepare("""
+                    INSERT INTO transcripts (id, timestamp, source, model_id, text, dictation_state, pending_audio, temporary_audio)
+                    VALUES (?, ?, 'dictation', ?, '', 'interrupted', 1, ?)
+                    """)
+                try insert.bind(key, at: 1)
+                try insert.bind(date.timeIntervalSince1970, at: 2)
+                try insert.bind(info?.modelID ?? "tiny", at: 3)
+                try insert.bind(Int64(info?.temporary == true ? 1 : 0), at: 4)
+                try insert.finish()
+                return true
+            }
+            if restored { notify() }
+        }
+    }
+
+    func pendingDictations() throws -> [TranscriptEntry] {
+        let db = try HistoryDatabase(url: url)
+        let statement = try db.prepare("""
+            SELECT id, timestamp, source, model_id, display_name, '', NULL, NULL, 0,
+                   dictation_state, pending_audio, temporary_audio FROM transcripts
+            WHERE source = 'dictation' AND pending_audio = 1 ORDER BY timestamp
+            """)
+        var rows = [TranscriptEntry]()
+        while try statement.next() { rows.append(try statement.entry()) }
+        return rows
+    }
+
+    func finishDeferred(id: UUID, text: String, modelID: String) throws {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw HistoryError("Не удалось распознать речь.")
+        }
+        let db = try HistoryDatabase(url: url)
+        let temporary = try db.transaction {
+            guard let row = try fetch(id: id, in: db), row.source == .dictation, row.pendingAudio else {
+                throw HistoryError("Эта запись уже обработана или удалена.")
+            }
+            guard row.text.count < 150 || text.count * 2 >= row.text.count else {
+                throw HistoryError("Новая расшифровка заметно короче черновика. Звук и черновик сохранены. Попробуй другую модель.")
+            }
+            let update = try db.prepare("""
+                UPDATE transcripts SET text = ?, model_id = ?, pending_audio = 0, styled_text = NULL, style_name = NULL
+                WHERE id = ? AND pending_audio = 1
+                """)
+            try update.bind(text, at: 1)
+            try update.bind(modelID, at: 2)
+            try update.bind(id.uuidString.lowercased(), at: 3)
+            try update.finish()
+            return row.temporaryAudio
+        }
+        defer { notify() }
+        if temporary, let file = recordingURL(id: id) { try FileManager.default.removeItem(at: file) }
     }
 
     func page(query: String = "", limit: Int = 50, before: TranscriptSummary? = nil) throws -> [TranscriptSummary] {
@@ -261,7 +369,7 @@ struct TranscriptHistory: Sendable {
         if !query.isEmpty { predicates.append(Self.searchPredicate) }
         if before != nil { predicates.append("(timestamp, id) < (?, ?)") }
         let whereClause = predicates.isEmpty ? "" : " WHERE " + predicates.joined(separator: " AND ")
-        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, substr(COALESCE(styled_text, text), 1, 180) FROM transcripts" +
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, substr(COALESCE(styled_text, text), 1, 180), dictation_state, pending_audio FROM transcripts" +
                                        whereClause + " ORDER BY timestamp DESC, id DESC LIMIT ?")
         var parameter: Int32 = 1
         if !query.isEmpty { try statement.bind(query, at: parameter); parameter += 1 }
@@ -275,7 +383,8 @@ struct TranscriptHistory: Sendable {
         while try statement.next() {
             let row = try statement.entry(includingStyle: false)
             rows.append(TranscriptSummary(id: row.id, timestamp: row.timestamp, source: row.source, modelID: row.modelID,
-                                          displayName: row.displayName, preview: row.text))
+                                          displayName: row.displayName, preview: row.text,
+                                          dictationState: row.dictationState, pendingAudio: row.pendingAudio))
         }
         return rows
     }
@@ -283,7 +392,7 @@ struct TranscriptHistory: Sendable {
     func list(query: String = "", limit: Int = 50, offset: Int = 0) throws -> [TranscriptEntry] {
         let db = try HistoryDatabase(url: url)
         let filter = query.isEmpty ? "" : " WHERE " + Self.searchPredicate
-        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text, styled_text, style_name, timecodes IS NOT NULL FROM transcripts" +
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text, styled_text, style_name, timecodes IS NOT NULL, dictation_state, pending_audio, temporary_audio FROM transcripts" +
                                        filter + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?")
         if !query.isEmpty { try statement.bind(query, at: 1) }
         let first: Int32 = query.isEmpty ? 1 : 2
@@ -297,7 +406,7 @@ struct TranscriptHistory: Sendable {
     func fetch(id: UUID) throws -> TranscriptEntry? { try fetch(id: id, in: HistoryDatabase(url: url)) }
 
     private func fetch(id: UUID, in db: HistoryDatabase) throws -> TranscriptEntry? {
-        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text, styled_text, style_name, timecodes IS NOT NULL FROM transcripts WHERE id = ?")
+        let statement = try db.prepare("SELECT id, timestamp, source, model_id, display_name, text, styled_text, style_name, timecodes IS NOT NULL, dictation_state, pending_audio, temporary_audio FROM transcripts WHERE id = ?")
         try statement.bind(id.uuidString.lowercased(), at: 1)
         return try statement.next() ? statement.entry() : nil
     }
@@ -305,10 +414,16 @@ struct TranscriptHistory: Sendable {
     @discardableResult
     func delete(id: UUID) throws -> Bool {
         let db = try HistoryDatabase(url: url)
-        let statement = try db.prepare("DELETE FROM transcripts WHERE id = ?")
-        try statement.bind(id.uuidString.lowercased(), at: 1)
-        try statement.finish()
-        let removed = db.changes > 0
+        let removed = try db.transaction {
+            guard let row = try fetch(id: id, in: db) else { return false }
+            let statement = try db.prepare("DELETE FROM transcripts WHERE id = ?")
+            try statement.bind(id.uuidString.lowercased(), at: 1)
+            try statement.finish()
+            if row.source == .dictation, let file = recordingURL(id: id) {
+                try FileManager.default.removeItem(at: file)
+            }
+            return db.changes > 0
+        }
         if removed { notify() }
         return removed
     }
@@ -422,16 +537,19 @@ private final class HistoryDatabase {
     // understand schema 1 and read or insert the original text using explicit column names.
     private func ensureOptionalColumns() throws {
         func columns() throws -> Set<String> {
-            let query = try prepare("SELECT name FROM pragma_table_info('transcripts') WHERE name IN ('styled_text', 'style_name', 'timecodes')")
+            let query = try prepare("SELECT name FROM pragma_table_info('transcripts') WHERE name IN ('styled_text', 'style_name', 'timecodes', 'dictation_state', 'pending_audio', 'temporary_audio')")
             var found = Set<String>()
             while try query.next() { if let name = query.string(0) { found.insert(name) } }
             return found
         }
-        guard try columns().count < 3 else { return }
+        guard try columns().count < 6 else { return }
         try transaction {
             let found = try columns()
             if !found.contains("styled_text") { try execute("ALTER TABLE transcripts ADD COLUMN styled_text TEXT") }
             if !found.contains("style_name") { try execute("ALTER TABLE transcripts ADD COLUMN style_name TEXT") }
+            if !found.contains("dictation_state") { try execute("ALTER TABLE transcripts ADD COLUMN dictation_state TEXT") }
+            if !found.contains("pending_audio") { try execute("ALTER TABLE transcripts ADD COLUMN pending_audio INTEGER NOT NULL DEFAULT 0") }
+            if !found.contains("temporary_audio") { try execute("ALTER TABLE transcripts ADD COLUMN temporary_audio INTEGER NOT NULL DEFAULT 0") }
             if !found.contains("timecodes") { try execute("ALTER TABLE transcripts ADD COLUMN timecodes BLOB") }
         }
     }
@@ -477,9 +595,19 @@ private final class HistoryDatabase {
                 model_id TEXT NOT NULL,
                 text TEXT NOT NULL,
                 owner_pid INTEGER NOT NULL,
-                owner_start INTEGER NOT NULL
+                owner_start INTEGER NOT NULL,
+                temporary_audio INTEGER NOT NULL DEFAULT 0
             )
             """)
+        func needsMode() throws -> Bool {
+            let query = try prepare("SELECT 1 FROM pragma_table_info('live_transcript_drafts') WHERE name = 'temporary_audio'")
+            return try !query.next()
+        }
+        if try needsMode() {
+            try transaction {
+                if try needsMode() { try execute("ALTER TABLE live_transcript_drafts ADD COLUMN temporary_audio INTEGER NOT NULL DEFAULT 0") }
+            }
+        }
     }
 
     func removeLiveDraft(_ id: String) throws {
@@ -536,10 +664,14 @@ private final class HistoryStatement {
     func entry(includingStyle: Bool = true) throws -> TranscriptEntry {
         guard let id = string(0).flatMap(UUID.init(uuidString:)), let code = string(2), let source = HistorySource(rawValue: code),
               let modelID = string(3), let text = string(5) else { throw HistoryError("Повреждена запись истории.") }
-        return TranscriptEntry(id: id, timestamp: Date(timeIntervalSince1970: sqlite3_column_double(handle, 1)),
+        var result = TranscriptEntry(id: id, timestamp: Date(timeIntervalSince1970: sqlite3_column_double(handle, 1)),
                                source: source, modelID: modelID, displayName: string(4), text: text,
                                styledText: includingStyle ? string(6) : nil, styleName: includingStyle ? string(7) : nil,
                                hasTimecodes: includingStyle && sqlite3_column_int(handle, 8) != 0)
+        result.dictationState = string(includingStyle ? 9 : 6).flatMap(DictationState.init(rawValue:))
+        result.pendingAudio = sqlite3_column_int(handle, includingStyle ? 10 : 7) != 0
+        result.temporaryAudio = includingStyle && sqlite3_column_int(handle, 11) != 0
+        return result
     }
     func string(_ index: Int32) -> String? {
         guard sqlite3_column_type(handle, index) != SQLITE_NULL, let pointer = sqlite3_column_text(handle, index) else { return nil }

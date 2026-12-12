@@ -22,7 +22,19 @@ struct MicrophoneDevice: Identifiable, Equatable {
     }
 
     fileprivate static func hardwareID(for uid: String) -> AudioDeviceID? {
-        inputs().first { $0.device.id == uid }?.hardwareID
+        // This is on the hotkey path. Resolve one UID, avoiding a scan of all
+        // input and output devices (some Bluetooth and network devices respond slowly).
+        var address = propertyAddress(kAudioHardwarePropertyTranslateUIDToDevice)
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout.size(ofValue: device))
+        let qualifier = uid as CFString
+        let status = withExtendedLifetime(qualifier) {
+            var value = Unmanaged.passUnretained(qualifier)
+            return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                              UInt32(MemoryLayout.size(ofValue: value)), &value, &size, &device)
+        }
+        guard status == noErr, device != kAudioObjectUnknown, isAvailableInput(device) else { return nil }
+        return device
     }
 
     fileprivate static func isBluetooth(_ device: AudioDeviceID) -> Bool {
@@ -62,13 +74,17 @@ struct MicrophoneDevice: Identifiable, Equatable {
         guard status == noErr else { return [] }
 
         return identifiers.prefix(Int(byteCount) / stride).compactMap { device in
-            guard hasInput(device),
-                  (scalarProperty(kAudioDevicePropertyDeviceIsAlive, of: device) ?? 1) != 0,
-                  (scalarProperty(kAudioDevicePropertyIsHidden, of: device) ?? 0) == 0,
+            guard isAvailableInput(device),
                   let uid = stringProperty(kAudioDevicePropertyDeviceUID, of: device),
                   let name = stringProperty(kAudioObjectPropertyName, of: device) else { return nil }
             return (MicrophoneDevice(id: uid, name: name), device)
         }
+    }
+
+    private static func isAvailableInput(_ device: AudioDeviceID) -> Bool {
+        hasInput(device)
+            && (scalarProperty(kAudioDevicePropertyDeviceIsAlive, of: device) ?? 1) != 0
+            && (scalarProperty(kAudioDevicePropertyIsHidden, of: device) ?? 0) == 0
     }
 
     private static func hasInput(_ device: AudioDeviceID) -> Bool {
@@ -250,7 +266,7 @@ final class MicrophoneCapture: @unchecked Sendable {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw CaptureError.unavailable }
         let samples = MicrophoneSamples(signal: signal, consume: request.consume)
-        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in samples.receive(buffer) }
+        input.installTap(onBus: 0, bufferSize: 512, format: nil) { buffer, _ in samples.receive(buffer) }
         do {
             engine.prepare()
             try engine.start()
@@ -261,8 +277,8 @@ final class MicrophoneCapture: @unchecked Sendable {
             }
             let session = Session(engine: engine, samples: samples, usesDefault: usesDefault, attempt: attempt)
             self.session = session
-            watch(session, startupGrace: MicrophoneDevice.isBluetooth(hardwareID) ? 4.5 : 1.1)
             samples.activate()
+            watch(session, startupGrace: MicrophoneDevice.isBluetooth(hardwareID) ? 4.5 : 0.85)
         } catch {
             samples.cancel()
             engine.stop()
@@ -301,12 +317,12 @@ final class MicrophoneCapture: @unchecked Sendable {
         }
         let watchdog = DispatchSource.makeTimerSource(queue: control)
         let startedAt = ProcessInfo.processInfo.systemUptime
-        watchdog.schedule(deadline: .now() + 0.75, repeating: 0.75)
+        watchdog.schedule(deadline: .now() + min(startupGrace, 1.0), repeating: 0.5)
         watchdog.setEventHandler { [weak self, weak session] in
             guard let self, let session, let request = self.request, self.session === session else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            let stalled = session.samples.lastDelivery.map { now - $0 > 1.3 } ?? (now - startedAt > startupGrace)
-            if stalled || (session.usesDefault && MicrophoneDevice.defaultInputID() != request.deviceID) {
+            let stalled = session.samples.lastDelivery.map { now - $0 > 1.3 } ?? (now - startedAt >= startupGrace)
+            if !session.engine.isRunning || stalled || (session.usesDefault && MicrophoneDevice.defaultInputID() != request.deviceID) {
                 self.recover(session)
             }
         }
@@ -321,17 +337,22 @@ final class MicrophoneCapture: @unchecked Sendable {
 
     private func recover(_ session: Session) {
         guard self.session === session, let request else { return }
-        let attempt = session.samples.lastDelivery == nil ? session.attempt + 1 : 1
+        let neverStarted = session.samples.lastDelivery == nil
+        let attempt = neverStarted ? session.attempt + 1 : 1
         close(session)
-        tryAgain(request, attempt: attempt)
+        // One clean restart is enough to renegotiate a device that never
+        // delivered PCM. Do not silently wait for three Bluetooth timeouts.
+        if neverStarted && attempt > 1 { giveUp(request) }
+        else { tryAgain(request, attempt: attempt) }
+    }
+
+    private func giveUp(_ request: Request) {
+        self.request = nil
+        DispatchQueue.main.async(execute: request.onUnavailable)
     }
 
     private func tryAgain(_ request: Request, attempt: Int) {
-        guard attempt <= 2 else {
-            self.request = nil
-            DispatchQueue.main.async(execute: request.onUnavailable)
-            return
-        }
+        guard attempt <= 2 else { giveUp(request); return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.request?.id == request.id else { return }
             self.retry = nil

@@ -18,11 +18,13 @@ struct StudioFilesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 10) {
-                Text(state.fileQueue.isEmpty ? "Расшифровка файлов" : "Файлы")
-                    .font(.system(size: 36, weight: .semibold)).tracking(-1.3)
+                Text("Файлы")
+                    .font(.system(size: 28, weight: .semibold)).tracking(-0.65)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                if !state.fileQueue.isEmpty {
+                if state.fileQueue.isEmpty {
+                    dictationStatus
+                } else {
                     Button(action: state.onChooseFile) { Label("Добавить…", systemImage: "plus") }
                         .dictationButton(prominent: true)
                         .keyboardShortcut("o", modifiers: .command)
@@ -45,8 +47,9 @@ struct StudioFilesView: View {
                     if area.size.width >= 530 {
                         HStack(alignment: .top, spacing: 14) {
                             queue.frame(width: min(278, max(197, area.size.width * 0.354)))
-                            Divider()
                             selectedDetail
+                                .padding(area.size.width < 690 ? 12 : 16)
+                                .studioSurface()
                         }
                     } else if presentation.narrowDetail, selected != nil {
                         VStack(alignment: .leading, spacing: 6) {
@@ -92,31 +95,59 @@ struct StudioFilesView: View {
         presentation.hasSelection = !ids.isEmpty
     }
 
+    private var dictationStatus: some View {
+        Button {
+            if state.permissionsReady || state.hotKeyPaused { state.page = .settings } else { state.onPermissions() }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: state.hotKeyPaused ? "pause.circle" : state.hotKeyReady ? "mic" : "keyboard")
+                    .foregroundStyle(accent)
+                Text(state.hotKeyPaused ? "Диктовка на паузе" : state.hotKeyReady ? "Диктовка" : "Настроить диктовку")
+                if state.hotKeyReady, !state.hotKeyPaused {
+                    Text(state.shortcutLabel)
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .frame(minHeight: 23)
+                        .background(StudioColor.ink.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(StudioColor.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Открыть настройки диктовки")
+    }
+
     private var empty: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(spacing: 13) {
-                SoundParticles(color: accent, acceptingFile: dropping)
-                Text(dropping ? "Отпусти файлы" : "Перетащи аудио или видео")
-                    .font(.system(size: 21, weight: .semibold))
-                Button(action: state.onChooseFile) { Label("Выбрать файлы…", systemImage: "plus") }
-                    .dictationButton(prominent: true)
-                    .keyboardShortcut("o", modifiers: .command)
+        VStack(spacing: 0) {
+            SoundParticles(color: accent, acceptingFile: dropping)
+                .padding(.bottom, 13)
+            Text(dropping ? "Отпусти файлы для расшифровки" : "Перетащи сюда аудио или видео")
+                .font(.system(size: 22, weight: .semibold))
+                .tracking(-0.35)
+            Text("Fari расшифрует файлы на этом Mac.")
+                .font(.system(size: 14))
+                .foregroundStyle(StudioColor.secondary)
+                .padding(.top, 6)
+            Button(action: state.onChooseFile) {
+                Label("Выбрать файлы…", systemImage: "plus")
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background((dropping ? accent : .secondary).opacity(dropping ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 22))
-            .overlay {
-                RoundedRectangle(cornerRadius: 22)
-                    .strokeBorder((dropping ? accent : .secondary).opacity(dropping ? 1 : 0.23),
-                                  style: StrokeStyle(lineWidth: dropping ? 1.7 : 0.8, dash: dropping ? [8,5] : []))
+            .dictationButton(prominent: true)
+            .keyboardShortcut("o", modifiers: .command)
+            .padding(.top, 22)
+        }
+        .multilineTextAlignment(.center)
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .studioSurface()
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(accent.opacity(0.065))
+                    .strokeBorder(accent, style: StrokeStyle(lineWidth: 1.5, dash: [8, 5]))
+                    .allowsHitTesting(false)
             }
-            Button {
-                if state.permissionsReady || state.hotKeyPaused { state.page = .settings } else { state.onPermissions() }
-            } label: {
-                Label(state.hotKeyPaused ? "Диктовка на паузе" : state.hotKeyReady ? "Диктовка готова · " + state.shortcutLabel : "Настроить диктовку",
-                      systemImage: state.hotKeyPaused ? "pause.circle" : state.hotKeyReady ? "checkmark.circle" : "keyboard")
-                    .font(.callout)
-            }
-            .dictationButton()
         }
     }
 
@@ -127,7 +158,8 @@ struct StudioFilesView: View {
                 Text(String(state.fileQueue.count)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                 Spacer(minLength: 2)
                 Button("Очистить", action: state.onClearFileQueue)
-                    .dictationButton()
+                    .buttonStyle(.link)
+                    .font(.callout)
                     .disabled(state.fileQueue.allSatisfy { state.removingFileJobs.contains($0.id) })
                     .help("Убрать все задания из очереди")
                     .fixedSize()
@@ -195,7 +227,7 @@ struct StudioFilesView: View {
     private func fileDetail(_ job: TranscriptionJob) -> some View {
         let ownText = job.id == state.selectedFileJobID ? state.fileText : ""
         let problem = job.errorMessage ?? (job.id == state.selectedFileJobID ? state.fileError : nil)
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: job.fileName).font(.title3.weight(.semibold))

@@ -86,6 +86,9 @@ struct StyleTranscriptView<Content: View>: View {
             } else if let error = editing.error {
                 Label(error, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if let feedback = editing.feedback {
+                Label(feedback, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             content(showEdited ? editing.styledText ?? original : original, showEdited && editing.comparing)
         }
@@ -115,6 +118,7 @@ private final class StyleRecordEditing: ObservableObject {
     @Published private(set) var progress = 0.0
     @Published private(set) var needsModel: TranscriptStyle?
     @Published private(set) var error: String?
+    @Published private(set) var feedback: String?
     private var editTask: Task<Void, Never>?
     private var readTask: Task<Void, Never>?
     private var generation: UUID?
@@ -162,19 +166,23 @@ private final class StyleRecordEditing: ObservableObject {
         }
         editTask = Task { [weak self] in
             do {
-                let text = try await TranscriptStyling.apply(original, profile: profile, progress: receive)
+                let edit = try await TranscriptStyling.edit(original, profile: profile, progress: receive)
                 try Task.checkCancellation()
                 guard self?.generation == token else { return }
-                let write = Task.detached(priority: .userInitiated) {
-                    try Task.checkCancellation()
-                    try store.saveStyle(id: id, text: text, styleName: profile.style.title)
+                // An unchanged or rejected response must not replace a previous successful edit.
+                if edit.text != original {
+                    let write = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        try store.saveStyle(id: id, text: edit.text, styleName: profile.style.title)
+                    }
+                    try await withTaskCancellationHandler(operation: { try await write.value }, onCancel: { write.cancel() })
+                    guard let self, self.generation == token, !Task.isCancelled else { return }
+                    self.styledText = edit.text
+                    self.styleName = profile.style.title
+                    self.comparing = false
+                    didSave()
                 }
-                try await withTaskCancellationHandler(operation: { try await write.value }, onCancel: { write.cancel() })
-                guard let self, self.generation == token, !Task.isCancelled else { return }
-                self.styledText = text
-                self.styleName = profile.style.title
-                self.comparing = false
-                didSave()
+                self?.feedback = edit.feedback
             } catch {
                 if !Task.isCancelled, self?.generation == token { self?.error = error.localizedDescription }
             }
@@ -192,6 +200,7 @@ private final class StyleRecordEditing: ObservableObject {
         workingStyle = nil
         needsModel = nil
         error = nil
+        feedback = nil
     }
 
     func disappear() {

@@ -52,8 +52,8 @@ struct SoundParticles: View {
         .overlay(alignment: .center) {
             GlongSprite(pose: mascotPose,
                         animated: !reduceMotion && (motion.pressed || motion.pulse != nil || acceptingFile))
-                .frame(width: 51, height: 55)
-                .offset(x: -61 + (reduceMotion ? 0 : motion.pull.width * 0.25), y: 1)
+                .frame(width: 63, height: 68)
+                .offset(x: -56 + (reduceMotion ? 0 : motion.pull.width * 0.25), y: 1)
         }
         // The extra drawing area lets a flick travel beyond the fixed grab target.
         .frame(width: 216, height: 137)
@@ -108,7 +108,7 @@ struct SoundParticles: View {
         if motion.pulse != nil { return .jump }
         guard !reduceMotion, let point = motion.pointer else { return .idle }
         // Atlas bearings start straight up and increase clockwise.
-        let angle = atan2(point.x - 47, 69.5 - point.y)
+        let angle = atan2(point.x - 52, 69.5 - point.y)
         return .look((Int((angle * 8 / .pi).rounded()) + 16) % 16)
     }
 
@@ -120,20 +120,20 @@ struct SoundParticles: View {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         if spread > 0.015 {
             let radius = 11 + 42 * (1 - exp(-elapsed * 5))
-            let rect = CGRect(x: center.x + offset.width - radius, y: center.y + offset.height - radius * 0.66,
+            let rect = CGRect(x: center.x + 26 + offset.width - radius, y: center.y + offset.height - radius * 0.66,
                               width: radius * 2, height: radius * 1.32)
             context.stroke(Path(ellipseIn: rect), with: .color(color.opacity(spread * 0.32)), lineWidth: 0.9)
         }
         let heights = [1, 2, 1, 3, 5, 3, 6, 8, 5, 3, 6, 4, 2, 3, 1, 2, 1]
         for (column, height) in heights.enumerated() {
             for row in -height...height {
-                let x = Double(column - heights.count / 2) * 4.55
-                let y = Double(row) * 3.35
+                let x = Double(column - heights.count / 2) * 5.85
+                let y = Double(row) * 3.8
                 let weight = exp(-(x*x / 1900 + y*y / 1100))
                 let seed = Double(column * 23 + (row + 8) * 79)
                 let angle = atan2(y, x) + 0.3 * sin(seed)
                 let radius = spread * (18 + 14 * (1 + sin(seed * 0.73)))
-                var px = center.x + x * (1 - 0.20 * charge) + offset.width * weight + cos(angle) * radius
+                var px = center.x + 26 + x * (1 - 0.20 * charge) + offset.width * weight + cos(angle) * radius
                 var py = center.y + y * (1 - 0.16 * charge) + offset.height * weight + sin(angle) * radius
                     + spread * sin(x * 0.12 - elapsed * 16) * 5
                 var proximity = 0.0
@@ -148,7 +148,7 @@ struct SoundParticles: View {
                 }
                 let edge = Double(abs(row)) / Double(height + 1)
                 let strength = max(0.16, 0.97 + 0.18 * charge - 0.62 * edge + (acceptingFile ? 0.14 : proximity * 0.2))
-                let diameter = (motion.pressed || acceptingFile ? 2.65 : 2.38) * (1 - 0.20 * edge)
+                let diameter = (motion.pressed || acceptingFile ? 3.10 : 2.88) * (1 - 0.20 * edge)
                 let rect = CGRect(x: px - diameter / 2, y: py - diameter / 2, width: diameter, height: diameter)
                 context.fill(Path(ellipseIn: rect), with: .color(color.opacity(strength)))
             }

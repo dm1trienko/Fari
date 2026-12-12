@@ -41,6 +41,7 @@ enum AppPlacement: String, CaseIterable {
 @MainActor
 final class StudioState: ObservableObject {
     let styleSettings = StyleSettingsState()
+    let deferred = DeferredDictations()
     @Published var fileStyleOriginalIDs: Set<UUID> = []
     @Published var updates: ApplicationUpdates?
     @Published var page: StudioPage = .files
@@ -146,12 +147,13 @@ fileprivate struct TabPose {
     var scaleY: CGFloat = 1
 }
 
-private enum StudioColor {
-    static let base = adaptive(dark: (0.098, 0.102, 0.110), light: (0.965, 0.961, 0.945))
-    static let surface = adaptive(dark: (0.141, 0.145, 0.157), light: (0.992, 0.989, 0.976))
+enum StudioColor {
+    static let base = adaptive(dark: (0.094, 0.102, 0.106), light: (0.965, 0.964, 0.953))
+    static let surface = adaptive(dark: (0.144, 0.154, 0.160), light: (0.999, 0.997, 0.987))
     static let ink = adaptive(dark: (0.954, 0.957, 0.948), light: (0.106, 0.122, 0.116))
     static let secondary = adaptive(dark: (0.698, 0.713, 0.704), light: (0.31, 0.35, 0.332))
     static let accent = adaptive(dark: (0.64, 0.89, 0.82), light: (0.035, 0.385, 0.335))
+    static let onAccent = adaptive(dark: (0.06, 0.15, 0.14), light: (1, 1, 1))
     static let error = adaptive(dark: (1, 0.64, 0.62), light: (0.58, 0.17, 0.15))
     static let line = ink.opacity(0.13)
 
@@ -168,6 +170,7 @@ private enum StudioColor {
 @MainActor
 struct StudioView: View {
     @ObservedObject var state: StudioState
+    @AppStorage("fari.dictationStorage") private var storage: DictationStorage = .untilTranscribed
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -204,15 +207,15 @@ struct StudioView: View {
     private func studioContent<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
             .frame(maxWidth: 850, alignment: .leading)
-            .padding(.horizontal, 34)
-            .padding(.top, 14)
-            .padding(.bottom, 25)
+            .padding(.horizontal, 26)
+            .padding(.top, 12)
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
     }
 
     private var header: some View {
         GeometryReader { available in
-            let inset: CGFloat = 16
+            let inset: CGFloat = available.size.width < 760 ? 16 : 26
             let spacing: CGFloat = 8
             let side = max(0, (available.size.width - StudioTabSelector.trackWidth) / 2 - inset - spacing)
             HStack(spacing: spacing) {
@@ -228,24 +231,28 @@ struct StudioView: View {
             }
             .padding(.horizontal, inset)
         }
+        .frame(maxWidth: 902)
         .frame(height: StudioTabSelector.height)
     }
 
     private func settingsPage(in size: CGSize) -> some View {
-        let compact = size.width < 760 || size.height < 500
+        let compact = size.width < 760 || size.height < 510
         let sideBySide = size.width >= 680 && !textSize.isAccessibilitySize
         let columns = sideBySide
-            ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
         return ScrollView {
             VStack(alignment: .leading, spacing: compact ? 9 : 13) {
                 Text("Настройки")
-                    .font(.system(size: 32, weight: .semibold))
-                    .tracking(-1.1)
+                    .font(.system(size: 28, weight: .semibold)).tracking(-0.65)
                     .accessibilityAddTraits(.isHeader)
                 columns {
-                    dictationSettings(compact: compact)
-                    VStack(spacing: compact ? 10 : 12) {
+                    VStack(spacing: compact ? 10 : 14) {
+                        dictationSettings(compact: compact)
+                        historySettings(compact: compact)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(spacing: compact ? 10 : 14) {
                         audioSettings(compact: compact)
                         applicationSettings(compact: compact)
                     }
@@ -253,9 +260,9 @@ struct StudioView: View {
                 }
             }
             .frame(maxWidth: 850, alignment: .leading)
-            .padding(.horizontal, size.width < 760 ? 16 : 28)
-            .padding(.top, compact ? 6 : 9)
-            .padding(.bottom, compact ? 12 : 16)
+            .padding(.horizontal, size.width < 760 ? 16 : 26)
+            .padding(.top, compact ? 6 : 12)
+            .padding(.bottom, compact ? 8 : 10)
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -263,9 +270,12 @@ struct StudioView: View {
 
     private func dictationSettings(compact: Bool) -> some View {
         settingsCard("Диктовка", symbol: "keyboard", compact: compact) {
-            recognitionModelSettings
-            StyleSettingsLink(settings: state.styleSettings)
-            Divider().overlay(StudioColor.line)
+            Toggle(isOn: Binding(get: { !state.hotKeyPaused }, set: { enabled in
+                if enabled == state.hotKeyPaused { state.onTogglePause() }
+            })) {
+                Text("Диктовка по горячей клавише").font(.system(size: 13))
+            }
+            .toggleStyle(DictationGlassToggleStyle())
             VStack(alignment: .leading, spacing: 8) {
                 settingRow("Горячая клавиша") {
                     Button(action: state.onRecordShortcut) {
@@ -291,14 +301,9 @@ struct StudioView: View {
                         .foregroundStyle(StudioColor.secondary)
                 }
             }
-            Divider().overlay(StudioColor.line)
-            Toggle(isOn: Binding(get: { !state.hotKeyPaused }, set: { enabled in
-                if enabled == state.hotKeyPaused { state.onTogglePause() }
-            })) {
-                Text("Диктовка по горячей клавише")
-                    .font(.system(size: 13))
-            }
-            .toggleStyle(DictationGlassToggleStyle())
+            StudioRule()
+            StyleSettingsLink(settings: state.styleSettings)
+            recognitionModelSettings
             if !state.permissionsReady {
                 Button(action: state.onPermissions) {
                     Label("Включить диктовку…", systemImage: "mic.badge.plus")
@@ -308,11 +313,43 @@ struct StudioView: View {
         }
     }
 
+    private func historySettings(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 9) {
+            HStack(spacing: 5) {
+                sectionHeader("Аудиозаписи", symbol: "clock.arrow.circlepath")
+                Spacer(minLength: 0)
+                studioMenu("Хранение аудио диктовок", value: storage.title) {
+                    Picker("Хранение аудио", selection: $storage) {
+                        ForEach(DictationStorage.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+                .fixedSize()
+                .disabled(state.dictating)
+                .accessibilityIdentifier("fari.settings.dictationStorage")
+                .help(state.dictating ? "Дождись завершения диктовки" : "Применяется к новым диктовкам")
+            }
+            Text(storage.detail)
+                .font(.system(size: 12))
+                .foregroundStyle(StudioColor.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Esc сохраняет текст без вставки.")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(StudioColor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(compact ? 12 : 18)
+        .studioSurface()
+    }
+
     private func audioSettings(compact: Bool) -> some View {
         settingsCard("Источник звука", symbol: "waveform", compact: compact) {
             HStack(spacing: 7) {
                 AudioSourcePicker(state: state)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     state.onRefreshMicrophones()
                     state.onRefreshAudioApplications()
@@ -371,7 +408,7 @@ struct StudioView: View {
             settingRow("Значок") { placementPicker }
             LaunchAtLoginControls()
             if let updates = state.updates {
-                Divider().overlay(StudioColor.line)
+                StudioRule()
                 UpdatePreferencesRow(updates: updates)
             }
         }
@@ -379,13 +416,13 @@ struct StudioView: View {
 
     private func settingsCard<Content: View>(_ title: String, symbol: String, compact: Bool,
                                              @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 9 : 12) {
+        VStack(alignment: .leading, spacing: compact ? 8 : 12) {
             sectionHeader(title, symbol: symbol)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(compact ? 12 : 16)
-        .studioSurface(radius: 18)
+        .padding(compact ? 11 : 18)
+        .studioSurface()
     }
 
     private var recognitionModelSettings: some View {
@@ -415,10 +452,17 @@ struct StudioView: View {
             } else if let error = state.modelInstallError {
                 warning(error)
             }
-            ModelStorageView(entries: state.modelStorage, installed: state.installedModels,
-                             selected: state.selectedModel, removing: state.removingModel,
-                             canRemove: state.installingModel == nil && state.removingModel == nil &&
-                                 !state.dictating && !state.fileBusy, onRemove: state.onRemoveModel)
+            DisclosureGroup {
+                ModelStorageView(entries: state.modelStorage, installed: state.installedModels,
+                                 selected: state.selectedModel, removing: state.removingModel,
+                                 canRemove: state.installingModel == nil && state.removingModel == nil &&
+                                     !state.dictating && !state.fileBusy, onRemove: state.onRemoveModel)
+                    .padding(.top, 7)
+            } label: {
+                Text("Модели на этом Mac")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(StudioColor.secondary)
+            }
         }
     }
 
@@ -518,10 +562,17 @@ struct StudioView: View {
     }
 
     private func sectionHeader(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(StudioColor.ink)
-            .accessibilityAddTraits(.isHeader)
+        Label {
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(StudioColor.ink)
+        } icon: {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(StudioColor.accent)
+                .frame(width: 19)
+        }
+        .accessibilityAddTraits(.isHeader)
     }
 
     private func settingRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
@@ -555,20 +606,19 @@ struct StudioView: View {
     }
 }
 
-private extension View {
-    func studioSurface(radius: CGFloat, highlighted: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius)
-        return background(
-            highlighted ? StudioColor.accent.opacity(0.09) : StudioColor.surface, in: shape
-        )
-        .overlay {
-            shape.strokeBorder(highlighted ? StudioColor.accent : StudioColor.line,
-                               lineWidth: highlighted ? 1.5 : 1)
-        }
-    }
+private struct StudioRule: View {
+    @Environment(\.displayScale) private var scale
 
+    var body: some View {
+        Rectangle().fill(StudioColor.line).frame(height: 1 / scale).accessibilityHidden(true)
+    }
 }
 
+extension View {
+    func studioSurface() -> some View {
+        background(StudioColor.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
 
 // Drag state lives in the selector so a pointer move never redraws file or history content.
 @MainActor
@@ -582,14 +632,13 @@ private final class StudioTabPointer: ObservableObject {
 private struct StudioTabSelector: View {
     @Binding var selection: StudioPage
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @StateObject private var pointer = StudioTabPointer()
     @GestureState private var trackingTab = false
     @FocusState private var focusedTab: StudioPage?
 
     private static let tabWidth: CGFloat = 112
     private static let tabHeight: CGFloat = 34
-    private static let topPadding: CGFloat = 3
+    private static let topPadding: CGFloat = 5
     private static let bottomPadding: CGFloat = 8
     static var menuBottomPadding: CGFloat { bottomPadding - topPadding }
     static var trackWidth: CGFloat { tabWidth * CGFloat(StudioPage.allCases.count) + 8 }
@@ -601,15 +650,19 @@ private struct StudioTabSelector: View {
         HStack(spacing: 0) {
             ForEach(StudioPage.allCases, id: \.self) { page in
                 Button(action: { selectPage(page) }) {
-                    Label(page.title, systemImage: page.symbol)
-                        .font(.system(size: 12, weight: displayedPage == page ? .semibold : .medium))
-                        .foregroundStyle(displayedPage == page || pointer.hoveredTab == page
-                                         ? StudioColor.ink : StudioColor.secondary)
-                        .offset(y: tabLabelOffset(for: page))
-                        .frame(width: tabWidth, height: tabHeight)
-                        .contentShape(Capsule())
+                    HStack(spacing: 6) {
+                        Image(systemName: page.symbol).accessibilityHidden(true)
+                        Text(page.title)
+                    }
+                    .font(.system(size: 12, weight: displayedPage == page ? .semibold : .medium))
+                    .foregroundStyle(displayedPage == page || pointer.hoveredTab == page
+                                     ? StudioColor.ink : StudioColor.secondary)
+                    .offset(y: tabLabelOffset(for: page))
+                    .frame(width: tabWidth, height: tabHeight)
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(page.title)
                 .accessibilityAddTraits(selection == page ? .isSelected : [])
                 .focused($focusedTab, equals: page)
                 .onHover { hovered in
@@ -657,20 +710,7 @@ private struct StudioTabSelector: View {
             }
         }
         .padding(4)
-        .background {
-            Capsule()
-                .fill(StudioColor.ink.opacity(0.06))
-                .strokeBorder(StudioColor.line, lineWidth: 0.75)
-        }
-        .background {
-            if !reduceTransparency {
-                Ellipse()
-                    .fill(StudioColor.accent.opacity(0.14))
-                    .blur(radius: 17)
-                    .padding(.horizontal, 23)
-                    .padding(.vertical, 9)
-            }
-        }
+        .background(StudioColor.ink.opacity(0.055), in: Capsule())
         .padding(.top, Self.topPadding)
         .padding(.bottom, Self.bottomPadding)
     }
@@ -779,15 +819,14 @@ struct StudioControlGlass: ViewModifier {
     @ViewBuilder
     private func material(_ content: Content) -> some View {
         if reduceTransparency {
-            content.background(selected ? StudioColor.ink.opacity(0.16) : StudioColor.surface, in: Capsule())
+            content.background(selected ? StudioColor.accent.opacity(0.22) : StudioColor.ink.opacity(0.07), in: Capsule())
         } else if #available(macOS 26, *) {
-            content.glassEffect(
-                .regular.tint(selected ? StudioColor.accent.opacity(scheme == .dark ? 0.27 : 0.17) : .white.opacity(0.13))
-                    .interactive(!selected),
-                in: Capsule()
-            )
+            content
+                .background(selected ? StudioColor.accent.opacity(scheme == .dark ? 0.14 : 0.10) : .clear, in: Capsule())
+                .glassEffect(.regular.interactive(!selected), in: Capsule())
         } else {
-            content.background(.regularMaterial, in: Capsule())
+            content.background(selected ? StudioColor.accent.opacity(0.17) : .clear, in: Capsule())
+                .background(.regularMaterial, in: Capsule())
         }
     }
 }
@@ -860,12 +899,9 @@ private struct ActivationModeControl: View {
                 if next != mode { choose(next) }
             }, including: enabled ? .all : .none)
         .padding(3)
-        .background {
-            Capsule().fill(StudioColor.ink.opacity(0.06))
-                .overlay { Capsule().strokeBorder(StudioColor.line, lineWidth: 0.75) }
-        }
+        .background(StudioColor.ink.opacity(0.055), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Активация диктовки")
-        .help("Удерживай клавишу во время диктовки или нажми один раз для записи и еще раз для вставки. Esc отменяет диктовку.")
+        .help("Удерживай клавишу во время диктовки или нажми один раз для записи и еще раз для вставки. Esc отменяет вставку и оставляет распознанный текст в истории.")
     }
 }

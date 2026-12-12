@@ -5,6 +5,7 @@ import SwiftUI
 struct TranscriptHistoryView: View {
     @StateObject private var history: HistoryBrowser
     @ObservedObject private var studio: StudioState
+    @AppStorage("fari.dictationStorage") private var storage: DictationStorage = .untilTranscribed
 
     init(history: HistoryBrowser? = nil, studio: StudioState? = nil) {
         self.studio = studio ?? StudioState()
@@ -13,11 +14,24 @@ struct TranscriptHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Text("История")
-                    .font(.system(size: 36, weight: .semibold)).tracking(-1.3)
+                    .font(.system(size: 28, weight: .semibold)).tracking(-0.65)
                     .accessibilityAddTraits(.isHeader)
-                Spacer()
+                Menu {
+                    Picker("Хранить звук", selection: $storage) {
+                        ForEach(DictationStorage.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }.pickerStyle(.inline)
+                } label: {
+                    Label("Звук · " + storage.title, systemImage: storage == .textOnly ? "text.alignleft" : "waveform")
+                }
+                .menuStyle(.borderlessButton).fixedSize().font(.callout)
+                .foregroundStyle(StudioColor.secondary)
+                .help(storage.detail).accessibilityLabel("Хранить звук диктовок")
+                .accessibilityValue(storage.title).disabled(studio.dictating)
+                Spacer(minLength: 0)
                 HStack(spacing: 7) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Поиск по тексту и имени файла", text: $history.query)
@@ -43,9 +57,10 @@ struct TranscriptHistoryView: View {
                     emptyState
                 } else if area.size.width >= 555 {
                     HStack(alignment: .top, spacing: 15) {
-                        entries.frame(width: min(292, max(205, area.size.width * 0.365)))
-                        Divider()
+                        entries.frame(width: min(292, max(205, area.size.width * 0.35)))
                         detail
+                            .padding(area.size.width < 690 ? 12 : 16)
+                            .studioSurface()
                     }
                 } else if history.narrowDetail {
                     VStack(alignment: .leading, spacing: 10) {
@@ -67,7 +82,9 @@ struct TranscriptHistoryView: View {
             Button("Удалить", role: .destructive) { history.delete(entry.id) }
             Button("Отмена", role: .cancel) {}
         } message: { entry in
-            Text("Fari удалит сохраненный текст от " + Self.date(entry.timestamp) + " из истории на этом Mac.")
+            let hasAudio = entry.source == .dictation && history.store.recordingURL(id: entry.id) != nil
+            Text(hasAudio ? "С этого Mac будут удалены текст и аудио от " + Self.date(entry.timestamp) + "."
+                          : "Fari удалит сохраненный текст от " + Self.date(entry.timestamp) + " из истории на этом Mac.")
         }
     }
 
@@ -97,7 +114,8 @@ struct TranscriptHistoryView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 4) {
                             Image(systemName: Self.symbol(row.source)).accessibilityHidden(true)
-                            Text(Self.sourceName(row.source))
+                            Text(row.pendingAudio ? "Ждет расшифровки" : row.dictationState?.title ?? Self.sourceName(row.source))
+                                .lineLimit(1)
                             Spacer(minLength: 2)
                             Text(Self.date(row.timestamp, short: true)).lineLimit(1)
                         }
@@ -106,7 +124,7 @@ struct TranscriptHistoryView: View {
                             Text(verbatim: name).font(.callout.weight(.semibold))
                                 .lineLimit(1).truncationMode(.middle)
                         }
-                        Text(verbatim: row.preview)
+                        Text(verbatim: row.preview.isEmpty ? "Аудиозапись" : row.preview)
                             .font(.body).lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,7 +155,10 @@ struct TranscriptHistoryView: View {
                     HStack(spacing: 6) { metadata(entry) }
                     VStack(alignment: .leading, spacing: 3) { metadata(entry) }
                 }
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(StudioColor.secondary)
+                if entry.source == .dictation, let url = history.store.recordingURL(id: entry.id) {
+                    DictationPlayback(url: url, timestamp: entry.timestamp).id(entry.id)
+                }
                 let job = studio.fileQueue.first { $0.historyID == entry.id && $0.status == .done }
                 if entry.hasTimecodes || job != nil {
                     Button {
@@ -150,36 +171,26 @@ struct TranscriptHistoryView: View {
                     .dictationButton()
                 }
                 Divider()
-                StyleTranscriptView(id: entry.id, original: entry.text, entry: entry, store: history.store,
-                                    settings: studio.styleSettings, preferOriginal: studio.preferOriginal(entry.id)) { text, comparing in
-                    if comparing {
-                        TranscriptChangesView(original: entry.text, revised: text)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        HistoryText(id: entry.id, text: text).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    HStack(spacing: 8) {
-                        Button { history.copy(text: text) } label: {
-                            Label(history.copiedID == entry.id ? "Скопировано" : "Скопировать",
-                                  systemImage: history.copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                if entry.pendingAudio {
+                    PendingDictationView(entry: entry, studio: studio, deferred: studio.deferred)
+                    if !entry.text.isEmpty {
+                        Text("Черновик").font(.caption).foregroundStyle(StudioColor.secondary)
+                        HistoryText(id: entry.id, text: entry.text).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else { Spacer(minLength: 0) }
+                    actions(entry, text: entry.text)
+                } else {
+                    StyleTranscriptView(id: entry.id, original: entry.text, entry: entry, store: history.store,
+                                        settings: studio.styleSettings, preferOriginal: studio.preferOriginal(entry.id)) { text, comparing in
+                        if comparing {
+                            TranscriptChangesView(original: entry.text, revised: text)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            HistoryText(id: entry.id, text: text).frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                        .dictationButton()
-                        Menu {
-                            Button("Текст (.txt)") { history.export(entry, text: text, format: .text) }
-                            Button("Markdown (.md)") { history.export(entry, text: text, format: .markdown) }
-                            Button("JSON (.json)") { history.export(entry, text: text, format: .json) }
-                        } label: { Image(systemName: "square.and.arrow.up") }
-                        .menuStyle(.borderlessButton).fixedSize()
-                        .accessibilityLabel("Экспорт выбранной версии").help("Экспорт выбранной версии")
-                        Spacer()
-                        Button { history.deleteRequest = entry } label: {
-                            Label("Удалить", systemImage: "trash")
-                        }
-                        .dictationButton()
-                        .disabled(history.deleting)
+                        actions(entry, text: text)
                     }
+                    .id(entry.id)
                 }
-                .id(entry.id)
             }
             .padding(.trailing, 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -192,9 +203,35 @@ struct TranscriptHistoryView: View {
         }
     }
 
+    private func actions(_ entry: TranscriptEntry, text: String) -> some View {
+        HStack(spacing: 8) {
+            if !text.isEmpty {
+                Button { history.copy(text: text) } label: {
+                    Label(history.copiedID == entry.id ? "Скопировано" : "Скопировать",
+                          systemImage: history.copiedID == entry.id ? "checkmark" : "doc.on.doc")
+                }
+                .dictationButton()
+                Menu {
+                    Button("Текст (.txt)") { history.export(entry, text: text, format: .text) }
+                    Button("Markdown (.md)") { history.export(entry, text: text, format: .markdown) }
+                    Button("JSON (.json)") { history.export(entry, text: text, format: .json) }
+                } label: { Image(systemName: "square.and.arrow.up") }
+                .menuStyle(.borderlessButton).fixedSize()
+                .accessibilityLabel("Экспорт выбранной версии").help("Экспорт выбранной версии")
+            }
+            Spacer()
+            Button { history.deleteRequest = entry } label: {
+                Label("Удалить", systemImage: "trash")
+            }
+            .dictationButton()
+            .disabled(history.deleting)
+        }
+    }
+
     @ViewBuilder private func metadata(_ entry: TranscriptEntry) -> some View {
         Label(Self.date(entry.timestamp), systemImage: "calendar")
-        Text(Self.sourceName(entry.source) + " · " + (SpeechModel(rawValue: entry.modelID)?.title ?? entry.modelID))
+        Text([entry.dictationState?.title, SpeechModel(rawValue: entry.modelID)?.title ?? entry.modelID]
+            .compactMap { $0 }.joined(separator: " · "))
     }
 
     private static func sourceName(_ source: HistorySource) -> String {

@@ -111,6 +111,7 @@ final class HeadsUpDisplay {
 
     func finishListening() {
         guard state.phase == .listening else { return }
+        state.preparingAudio = false
         state.phase = .finishing
         hideSourceControls()
     }
@@ -118,6 +119,8 @@ final class HeadsUpDisplay {
     func showStyling(text: String, cancel: @escaping () -> Void) {
         hideSourceControls()
         hideOriginalButton()
+        state.preparingAudio = false
+        state.deferredTranscription = false
         state.phase = .styling
         state.sourceNotice = nil
         state.update(committed: text, partial: "")
@@ -187,6 +190,18 @@ final class HeadsUpDisplay {
         guard state.phase == .listening else { return }
         state.audioTitle = title
         state.audioSymbol = symbol
+    }
+
+    /// Connection readiness is separate from route changes: the old input may still be recording.
+    func setPreparingAudio(_ preparing: Bool) {
+        guard state.phase == .listening, state.preparingAudio != preparing else { return }
+        state.preparingAudio = preparing
+        if !preparing { state.markRecordingStarted() }
+    }
+
+    func setDeferredTranscription(_ deferred: Bool) {
+        guard state.phase == .listening || state.phase == .finishing else { return }
+        state.deferredTranscription = deferred
     }
 
     func setAudioSourceChanging(_ changing: Bool) { state.sourceChanging = changing }
@@ -515,9 +530,9 @@ private final class DictationDisplayState: ObservableObject {
 
         var title: String {
             switch self {
-            case .listening: return "Идёт запись"
+            case .listening: return "Идет запись"
             case .finishing: return "Уточняю текст"
-            case .styling: return "Применяем стиль"
+            case .styling: return "Применяю стиль"
             case .notice: return "Диктовка"
             }
         }
@@ -531,8 +546,8 @@ private final class DictationDisplayState: ObservableObject {
     }
 
     static let historyLength = 34
-    static let sourceButtonWidth: CGFloat = 88
-    static let originalButtonWidth: CGFloat = 134
+    static let sourceButtonWidth: CGFloat = 104
+    static let originalButtonWidth: CGFloat = 150
     @Published var phase: Phase = .listening
     @Published var transcript = Transcript()
     @Published var levels: [Float] = Array(repeating: 0, count: historyLength)
@@ -543,12 +558,18 @@ private final class DictationDisplayState: ObservableObject {
     @Published var audioTitle: String?
     @Published var audioSymbol = "mic"
     @Published var audioOptions: [DictationAudioOption] = []
+    @Published var preparingAudio = false
+    @Published private(set) var recordingStarted: Date?
+    @Published var deferredTranscription = false
     @Published var sourceChanging = false
     @Published var sourceNotice: String?
     private var smoothedLevel: Float = 0
 
     func reset() {
         phase = .listening
+        preparingAudio = false
+        recordingStarted = nil
+        deferredTranscription = false
         transcript = Transcript()
         levels = Array(repeating: 0, count: Self.historyLength)
         sourceNotice = nil
@@ -566,7 +587,12 @@ private final class DictationDisplayState: ObservableObject {
         if next != transcript { transcript = next }
     }
 
+    func markRecordingStarted() {
+        if recordingStarted == nil { recordingStarted = Date() }
+    }
+
     func updateLevel(_ level: Float) {
+        if !preparingAudio { markRecordingStarted() }
         let bounded = level.isFinite ? min(1, max(0, level)) : 0
         let response: Float = bounded > smoothedLevel ? 0.72 : 0.34
         smoothedLevel += (bounded - smoothedLevel) * response
@@ -580,10 +606,21 @@ private struct DictationDisplay: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
-    private let ink = Color(red: 0.046, green: 0.075, blue: 0.107)
-    private let cyan = Color(red: 0.49, green: 0.93, blue: 1)
+    private let ink = Color(red: 0.065, green: 0.080, blue: 0.082)
+    private let accent = Color(red: 0.58, green: 0.93, blue: 0.82)
     private let amber = Color(red: 1, green: 0.67, blue: 0.44)
-    private let panelShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    private let panelShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+
+    private var statusTitle: String {
+        if state.preparingAudio { return "Подготовка" }
+        if state.deferredTranscription, state.phase == .finishing { return "Сохраняю аудио" }
+        return state.phase.title
+    }
+
+    private var statusColor: Color {
+        if state.preparingAudio { return .white.opacity(0.82) }
+        return state.phase == .notice ? .white : accent
+    }
 
     var body: some View {
         styledContent
@@ -610,19 +647,16 @@ private struct DictationDisplay: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            Rectangle()
-                .fill(LinearGradient(
-                    colors: [.clear, cyan.opacity(0.18), .white.opacity(0.12), .clear],
-                    startPoint: .leading, endPoint: .trailing
-                ))
-                .frame(height: 1)
-                .accessibilityHidden(true)
-            transcript
+            transcript.padding(.top, 8)
             if let notice = state.sourceNotice {
                 Label(notice, systemImage: "exclamationmark.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(amber)
                     .lineLimit(2)
+            } else if state.deferredTranscription && !state.transcript.isEmpty && state.phase == .listening {
+                Text("Fari попробует расшифровать звук позже.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.82))
             }
         }
         .padding(.horizontal, 16)
@@ -641,50 +675,42 @@ private struct DictationDisplay: View {
                 }
         }
         .overlay {
-            panelShape.strokeBorder(
-                LinearGradient(
-                    colors: [.white.opacity(contrast == .increased ? 0.47 : 0.29), cyan.opacity(0.11)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                ),
-                lineWidth: 1
-            )
+            panelShape.strokeBorder(.white.opacity(contrast == .increased ? 0.52 : 0.15), lineWidth: 1)
         }
     }
 
     private var header: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 8) {
             if state.phase != .notice {
                 GlongSprite(pose: state.phase.isProcessing ? .review : .listen, animated: state.isPresented)
                     .frame(width: 33, height: 35)
                     .rotationEffect(.degrees(reduceMotion || state.phase != .listening ? 0 : -5 * Double(state.levels.last ?? 0)), anchor: .bottom)
             }
-            statusCapsule
-            Spacer(minLength: 2)
-            if state.phase == .listening || state.phase == .finishing {
-                AudioWave(levels: state.levels, tint: cyan, mirrored: !reduceMotion)
-                    .frame(minWidth: 42, maxWidth: 112, minHeight: 22, maxHeight: 22)
+            statusCapsule.fixedSize()
+            if !state.preparingAudio && (state.phase == .listening || state.phase == .finishing) {
+                AudioWave(levels: state.levels, tint: accent, mirrored: !reduceMotion)
+                    .frame(minWidth: 32, maxWidth: 112, minHeight: 22, maxHeight: 22)
+                    .frame(maxWidth: .infinity)
                     .opacity(state.phase == .finishing ? 0.44 : 1)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: state.phase)
                     .accessibilityHidden(true)
+            } else {
+                Spacer(minLength: 0)
             }
             if state.phase == .listening {
-                HStack(spacing: 5) {
-                    Text(state.activationMode.finishHint)
-                        .font(.system(size: 11))
-                        .fixedSize()
-                    Text(state.shortcutHint)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 21, minHeight: 21)
-                        .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        Text(state.activationMode.finishHint).font(.system(size: 11))
+                        shortcutKey
+                    }
+                    .fixedSize()
+                    shortcutKey
                 }
+                .layoutPriority(1)
                 .foregroundStyle(.white.opacity(0.80))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(state.activationMode.finishHint + " " + state.shortcutDescription + ", чтобы вставить текст")
+                .accessibilityLabel(state.activationMode.finishHint + " " + state.shortcutDescription +
+                    (state.deferredTranscription ? ", чтобы завершить запись" : ", чтобы вставить текст"))
             }
             if state.phase == .styling {
                 Color.clear.frame(width: DictationDisplayState.originalButtonWidth, height: 26)
@@ -697,12 +723,21 @@ private struct DictationDisplay: View {
         .frame(height: 26)
     }
 
+    private var shortcutKey: some View {
+        Text(state.shortcutHint)
+            .font(.system(size: 12, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 21, minHeight: 21)
+            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+    }
+
     @ViewBuilder
     private var statusCapsule: some View {
         #if compiler(>=6.2)
         if #available(macOS 26, *), !reduceTransparency {
             statusContent
-                .glassEffect(.regular.tint((state.phase.isProcessing ? cyan : amber).opacity(0.14)), in: Capsule())
+                .glassEffect(.regular.tint(statusColor.opacity(0.12)), in: Capsule())
         } else {
             fallbackStatusCapsule
         }
@@ -713,13 +748,12 @@ private struct DictationDisplay: View {
 
     private var fallbackStatusCapsule: some View {
         statusContent
-            .background((state.phase.isProcessing ? cyan : amber).opacity(0.14), in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 1) }
+            .background(statusColor.opacity(0.12), in: Capsule())
     }
 
     private var statusContent: some View {
         HStack(spacing: 6) {
-            if state.phase == .styling && !reduceMotion {
+            if (state.preparingAudio || state.phase.isProcessing) && !reduceMotion {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.72)
@@ -727,14 +761,20 @@ private struct DictationDisplay: View {
                     .accessibilityHidden(true)
             } else {
                 Circle()
-                    .fill(state.phase.isProcessing ? cyan : amber)
+                    .fill(statusColor)
                     .frame(width: 6, height: 6)
                     .accessibilityHidden(true)
             }
-            Text(state.phase.title)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
-                .foregroundStyle(.white.opacity(0.95))
+            Group {
+                if state.phase == .listening, !state.preparingAudio, state.isPresented, let start = state.recordingStarted {
+                    RecordingDuration(start: start)
+                } else {
+                    Text(statusTitle)
+                }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(.white.opacity(0.95))
         }
         .padding(.horizontal, 10)
         .frame(height: 25)
@@ -765,20 +805,46 @@ private struct DictationDisplay: View {
     private var transcriptContent: AttributedString {
         let transcript = state.transcript
         guard !transcript.isEmpty else {
-            var placeholder = AttributedString(state.phase == .finishing ? "Собираю расшифровку…" : "Говорите…")
-            placeholder.foregroundColor = .white.opacity(0.59)
+            let prompt: String
+            if state.preparingAudio {
+                prompt = state.audioSymbol.hasPrefix("mic") ? "Подключаю микрофон…" : "Подключаю источник звука…"
+            } else if state.deferredTranscription {
+                prompt = state.phase == .finishing
+                    ? "Fari попробует расшифровать звук позже."
+                    : "Запись продолжается. Fari попробует расшифровать звук позже."
+            } else if state.phase == .finishing {
+                prompt = "Собираю расшифровку…"
+            } else {
+                prompt = state.audioSymbol.hasPrefix("mic") ? "Говорите…" : "Слушаю звук…"
+            }
+            var placeholder = AttributedString(prompt)
+            placeholder.foregroundColor = .white.opacity(0.76)
             return placeholder
         }
         var committed = AttributedString(transcript.committed)
         committed.foregroundColor = .white.opacity(0.96)
         var partial = AttributedString(transcript.partial)
-        partial.foregroundColor = cyan.opacity(0.77)
+        partial.foregroundColor = Color(red: 0.80, green: 0.95, blue: 0.90).opacity(0.91)
         if !transcript.committed.isEmpty, !transcript.partial.isEmpty,
            transcript.committed.last?.isWhitespace == false, transcript.partial.first?.isWhitespace == false {
             committed.append(AttributedString(" "))
         }
         committed.append(partial)
         return committed
+    }
+}
+
+private struct RecordingDuration: View {
+    let start: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: start, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(start)))
+            let time = elapsed < 3600
+                ? String(format: "%d:%02d", elapsed / 60, elapsed % 60)
+                : String(format: "%d:%02d:%02d", elapsed / 3600, elapsed / 60 % 60, elapsed % 60)
+            Text("Запись " + time).monospacedDigit()
+        }
     }
 }
 
@@ -792,7 +858,6 @@ private struct DictationOriginalButton: View {
                 .foregroundStyle(.white.opacity(0.96))
                 .frame(width: DictationDisplayState.originalButtonWidth, height: 25)
                 .background(.white.opacity(0.15), in: Capsule())
-                .overlay { Capsule().strokeBorder(.white.opacity(0.30), lineWidth: 1) }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -823,7 +888,6 @@ private struct DictationSourceButton: View {
             .padding(.horizontal, 6)
             .frame(width: DictationDisplayState.sourceButtonWidth, height: 25)
             .background(.white.opacity(0.13), in: Capsule())
-            .overlay { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1) }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
