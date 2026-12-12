@@ -169,7 +169,7 @@ struct StudioFilesView: View {
                 Text("Очередь на паузе").font(.caption).foregroundStyle(.secondary)
             }
             QueueJobList(jobs: state.fileQueue, selection: presentation.selected, removing: state.removingFileJobs,
-                         accent: NSColor(accent), status: status, icon: symbol,
+                         accent: NSColor(accent), status: status, icon: symbol, timingID: state.timingFileID,
                          onSelect: { ids, primary in
                              presentation.selected = ids
                              if let primary, primary != state.selectedFileJobID { state.onSelectQueuedFile(primary) }
@@ -226,7 +226,7 @@ struct StudioFilesView: View {
 
     private func fileDetail(_ job: TranscriptionJob) -> some View {
         let ownText = job.id == state.selectedFileJobID ? state.fileText : ""
-        let problem = job.errorMessage ?? (job.id == state.selectedFileJobID ? state.fileError : nil)
+        let problem = job.errorMessage ?? state.timingError[job.id] ?? (job.id == state.selectedFileJobID ? state.fileError : nil)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -317,9 +317,9 @@ struct StudioFilesView: View {
             }
         case .done:
             if let historyID = job.historyID {
-                Button(presentation.timedID == historyID ? "Открыть таймкоды…" : "Создать таймкоды…") {
-                    state.timecodesTarget = FileTimecodesTarget(id: historyID, filename: job.fileName,
-                                                              queueID: job.id, mediaURL: job.fileURL, store: .shared)
+                Button(state.timingFileID == job.id || presentation.timedID == historyID ? "Открыть таймкоды…" : "Создать таймкоды…") {
+                    state.showTimecodes(FileTimecodesTarget(id: historyID, filename: job.fileName,
+                                                           queueID: job.id, mediaURL: job.fileURL, store: .shared))
                 }
             }
         }
@@ -348,6 +348,8 @@ struct StudioFilesView: View {
     }
 
     private func status(_ job: TranscriptionJob) -> String {
+        if let timing = state.timing, timing.target.queueID == job.id { return timing.status }
+        if state.timingError[job.id] != nil { return "Ошибка таймкодов" }
         switch job.status {
         case .waiting: return "В очереди"
         case .running: return fraction.map { "Обработка · \(Int($0 * 100))%" } ?? "Обработка"

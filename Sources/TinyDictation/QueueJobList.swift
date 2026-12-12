@@ -9,6 +9,7 @@ struct QueueJobList: NSViewRepresentable {
     let accent: NSColor
     let status: (TranscriptionJob) -> String
     let icon: (QueueJobStatus) -> String
+    var timingID: UUID? = nil
     let onSelect: (Set<UUID>, UUID?) -> Void
     let onRemove: (Set<UUID>) -> Void
     var onOpen: (UUID) -> Void = { _ in }
@@ -124,8 +125,10 @@ struct QueueJobList: NSViewRepresentable {
 
         private func configure(_ cell: QueueCell, index: Int) {
             let job = owner.jobs[index]
-            cell.update(name: job.fileName, status: owner.status(job), symbol: owner.icon(job.status),
-                        color: job.status == .failed ? .systemRed : job.status == .running ? owner.accent : .secondaryLabelColor,
+            let timing = job.id == owner.timingID
+            cell.update(name: job.fileName, status: owner.status(job),
+                        symbol: timing ? "captions.bubble" : owner.icon(job.status),
+                        color: job.status == .failed ? .systemRed : timing || job.status == .running ? owner.accent : .secondaryLabelColor,
                         deleting: owner.removing.contains(job.id), id: job.id)
             cell.remove = { [weak self] in self?.owner.onRemove([job.id]) }
         }

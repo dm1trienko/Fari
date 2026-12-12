@@ -270,6 +270,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         menu.addItem(action("Открыть " + displayName, #selector(openStudio)))
         menu.addItem(action("Добавить файлы…", #selector(chooseFile), key: "o"))
         menu.addItem(action("История", #selector(openHistory)))
+        addTimecodeActions(to: menu)
         menu.addItem(.separator())
         menu.addItem(sourceMenu())
         menu.addItem(modelMenu())
@@ -287,12 +288,32 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(action("Добавить файлы…", #selector(chooseFile)))
         menu.addItem(action("История", #selector(openHistory)))
+        addTimecodeActions(to: menu)
         menu.addItem(.separator())
         menu.addItem(sourceMenu())
         menu.addItem(modelMenu())
         menu.addItem(.separator())
         menu.addItem(action("Настройки…", #selector(openSettings)))
         return menu
+    }
+
+    private func addTimecodeActions(to menu: NSMenu) {
+        guard let activity = studio.timing, let job = activity.target.queueID else { return }
+        let name = activity.target.filename
+        let label = name.count > 40 ? String(name.prefix(18)) + "…" + String(name.suffix(20)) : name
+        menu.addItem(.separator())
+        let item = action(activity.status + " · " + label, #selector(openStudio))
+        item.toolTip = name
+        menu.addItem(item)
+        if activity.phase != .stopping {
+            let stop = action("Остановить создание таймкодов", #selector(stopTimecodes(_:)))
+            stop.representedObject = job
+            menu.addItem(stop)
+        }
+    }
+
+    @objc private func stopTimecodes(_ item: NSMenuItem) {
+        if let job = item.representedObject as? UUID { studio.onCancelFileTimecodes(job) }
     }
 
     private func sourceMenu() -> NSMenuItem {

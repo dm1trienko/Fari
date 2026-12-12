@@ -96,6 +96,7 @@ final class DesktopShell: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if state.timecodesTarget != nil { state.showTimecodes(nil) }
         onStudioClose?()
     }
 

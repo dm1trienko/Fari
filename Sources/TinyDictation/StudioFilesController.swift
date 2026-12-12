@@ -33,13 +33,12 @@ final class StudioFilesController {
     private var filePanel: NSOpenPanel?
     private var timingTask: Task<Void, Never>?
     private var timingRun: UUID?
-    private var identifyingSpeakers = false
     var onWillRecognize: ((SpeechModel) -> Void)?
 
     init(state: StudioState, store: TranscriptionQueueStore = .shared) {
         self.state = state
         self.store = store
-        state.onGenerateFileTimecodes = { [weak self] id, speakers in self?.requestTimecodes(id, speakers: speakers) }
+        state.onGenerateFileTimecodes = { [weak self] target, speakers in self?.requestTimecodes(target, speakers: speakers) }
         state.onCancelFileTimecodes = { [weak self] id in self?.cancelTimecodes(id) }
     }
 
@@ -299,35 +298,38 @@ final class StudioFilesController {
         }
     }
 
-    private func requestTimecodes(_ id: UUID, speakers: Bool) {
-        guard !stopping, !suspended, state.timingFileID == nil, !state.removingFileJobs.contains(id),
-              let job = state.fileQueue.first(where: { $0.id == id }), job.status == .done else { return }
-        identifyingSpeakers = speakers
+    private func requestTimecodes(_ target: FileTimecodesTarget, speakers: Bool) {
+        guard !stopping, !suspended, state.timing == nil, let id = target.queueID,
+              !state.removingFileJobs.contains(id),
+              let job = state.fileQueue.first(where: { $0.id == id }), job.status == .done,
+              job.historyID == target.id else { return }
         state.timingError[id] = nil
-        state.timingProgress = 0
-        state.timingFileID = id
+        state.timing = FileTimecodeActivity(target: target, speakers: speakers)
         advance()
     }
 
     private func cancelTimecodes(_ id: UUID) {
         guard state.timingFileID == id else { return }
         if let timingTask {
+            state.timing?.phase = .stopping
             timingTask.cancel()
         } else {
-            state.timingFileID = nil
-            state.timingProgress = 0
+            state.timing = nil
         }
     }
 
     private func startTimecodes(_ id: UUID) {
-        let run = UUID(), store = self.store, speakers = identifyingSpeakers
+        guard let activity = state.timing, activity.phase == .waiting else { return }
+        let run = UUID(), store = self.store, speakers = activity.speakers
         timingRun = run
+        state.timing?.phase = .running
         state.fileBusy = true
         if let model = state.fileQueue.first(where: { $0.id == id })?.model { onWillRecognize?(model) }
         let progress: @Sendable (Double) -> Void = { [weak self] value in
             Task { @MainActor [weak self] in
-                guard let self, self.timingRun == run, value.isFinite else { return }
-                self.state.timingProgress = max(self.state.timingProgress, min(1, value))
+                guard let self, self.timingRun == run, let current = self.state.timing,
+                      current.phase == .running, value.isFinite, value > current.progress else { return }
+                self.state.timing?.progress = min(1, value)
             }
         }
         timingTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -366,9 +368,8 @@ final class StudioFilesController {
         guard timingRun == run else { return }
         timingTask = nil
         timingRun = nil
-        state.timingError[id] = error
-        state.timingProgress = error == nil && !cancelled ? 1 : 0
-        state.timingFileID = nil
+        state.timingError[id] = cancelled ? nil : error
+        state.timing = nil
         state.fileBusy = false
         advance()
     }

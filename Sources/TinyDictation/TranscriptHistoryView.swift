@@ -162,11 +162,11 @@ struct TranscriptHistoryView: View {
                 let job = studio.fileQueue.first { $0.historyID == entry.id && $0.status == .done }
                 if entry.hasTimecodes || job != nil {
                     Button {
-                        studio.timecodesTarget = FileTimecodesTarget(id: entry.id,
+                        studio.showTimecodes(FileTimecodesTarget(id: entry.id,
                             filename: Self.fileName(entry.displayName) ?? Self.sourceName(entry.source),
-                            queueID: job?.id, mediaURL: job?.fileURL, store: history.store)
+                            queueID: job?.id, mediaURL: job?.fileURL, store: history.store))
                     } label: {
-                        Label(entry.hasTimecodes ? "Таймкоды" : "Создать таймкоды…", systemImage: "captions.bubble")
+                        Label(entry.hasTimecodes || studio.timing?.target.id == entry.id ? "Таймкоды" : "Создать таймкоды…", systemImage: "captions.bubble")
                     }
                     .dictationButton()
                 }

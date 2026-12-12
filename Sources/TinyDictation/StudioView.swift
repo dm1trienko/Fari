@@ -78,12 +78,27 @@ final class StudioState: ObservableObject {
     @Published var shortcutError: String?
     @Published var hotKeyReady = false
     @Published var hotKeyPaused = false
-    @Published var timecodesTarget: FileTimecodesTarget?
-    @Published var timingFileID: UUID?
-    @Published var timingProgress: Double = 0
+    @Published private(set) var timecodesTarget: FileTimecodesTarget?
+    @Published var timing: FileTimecodeActivity?
+    var timingFileID: UUID? { timing?.target.queueID }
     @Published var timingError: [UUID: String] = [:]
-    var onGenerateFileTimecodes: (UUID, Bool) -> Void = { _, _ in }
+    var onGenerateFileTimecodes: (FileTimecodesTarget, Bool) -> Void = { _, _ in }
     var onCancelFileTimecodes: (UUID) -> Void = { _ in }
+
+    // Only the explicit background action detaches a running job from its sheet.
+    func showTimecodes(_ next: FileTimecodesTarget?) {
+        if let closing = timecodesTarget?.queueID, closing != next?.queueID,
+           closing == timingFileID, timing?.phase != .stopping {
+            onCancelFileTimecodes(closing)
+        }
+        timecodesTarget = next
+    }
+
+    func continueTimecodesInBackground() {
+        guard let id = timingFileID, timecodesTarget?.queueID == id else { return }
+        timecodesTarget = nil
+    }
+
     @Published var fileText = ""
     @Published var fileProgress: Double?
     @Published var fileBusy = false
@@ -177,6 +192,12 @@ struct StudioView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let activity = state.timing {
+                TimecodeStatusBar(studio: state, activity: activity, showDetails: true)
+                    .frame(maxWidth: 850)
+                    .padding(.horizontal, 26)
+                    .padding(.top, 8)
+            }
             GeometryReader { viewport in
                 switch state.page {
                 case .files:
@@ -196,7 +217,9 @@ struct StudioView: View {
         .foregroundStyle(StudioColor.ink)
         .tint(StudioColor.accent)
         .modifier(StyleSettingsSheet(settings: state.styleSettings))
-        .sheet(item: $state.timecodesTarget) { target in FileTimecodesView(studio: state, target: target) }
+        .sheet(item: Binding(get: { state.timecodesTarget }, set: { state.showTimecodes($0) })) { target in
+            FileTimecodesView(studio: state, target: target)
+        }
         .onDrop(
             of: [UTType.fileURL.identifier],
             isTargeted: Binding(get: { state.dropping }, set: { state.dropping = $0 }),

@@ -11,12 +11,62 @@ struct FileTimecodesTarget: Identifiable {
     let store: TranscriptHistory
 }
 
+struct FileTimecodeActivity {
+    enum Phase { case waiting, running, stopping }
+    let target: FileTimecodesTarget
+    let speakers: Bool
+    var phase: Phase = .waiting
+    var progress: Double = 0
+
+    var status: String {
+        switch phase {
+        case .waiting: return "Таймкоды в очереди"
+        case .running:
+            if progress <= 0 { return "Создание таймкодов…" }
+            return "Таймкоды · \(min(99, Int((progress * 100).rounded())))%"
+        case .stopping: return "Остановка таймкодов…"
+        }
+    }
+}
+
+@MainActor
+struct TimecodeStatusBar: View {
+    @ObservedObject var studio: StudioState
+    let activity: FileTimecodeActivity
+    let showDetails: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "captions.bubble").foregroundStyle(StudioColor.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(activity.status).font(.callout.weight(.medium).monospacedDigit())
+                Text(verbatim: activity.target.filename)
+                    .font(.callout).foregroundStyle(StudioColor.secondary)
+                    .lineLimit(1).truncationMode(.middle).help(activity.target.filename)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showDetails {
+                Button("Открыть") { studio.showTimecodes(activity.target) }
+                    .dictationButton().fixedSize()
+                    .accessibilityLabel("Открыть таймкоды файла " + activity.target.filename)
+            }
+            if let job = activity.target.queueID, activity.phase != .stopping {
+                Button("Остановить") { studio.onCancelFileTimecodes(job) }
+                    .dictationButton().fixedSize()
+                    .accessibilityLabel("Остановить создание таймкодов для " + activity.target.filename)
+                    .accessibilityIdentifier("fari.timecodes.stop")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(StudioColor.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 @MainActor
 struct FileTimecodesView: View {
     @ObservedObject var studio: StudioState
     let target: FileTimecodesTarget
     @StateObject private var document = TimecodesDocument()
-    @Environment(\.dismiss) private var dismiss
 
     private var operationID: UUID { target.queueID ?? target.id }
     private var working: Bool { studio.timingFileID == operationID }
@@ -78,43 +128,65 @@ struct FileTimecodesView: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if working {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(document.includeSpeakers ? "Обработка записи и различение голосов…" : "Распознаем фрагменты речи…")
-                        .font(.callout)
-                    let progress = studio.timingProgress.isFinite ? min(1, max(0, studio.timingProgress)) : 0
-                    ProgressView(value: progress).accessibilityLabel("Создание таймкодов")
+            if let activity = studio.timing, working {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text(activity.status).font(.callout.weight(.medium).monospacedDigit())
+                        Spacer()
+                        if activity.speakers { Text("С различением голосов").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if activity.phase == .running {
+                        ProgressView(value: activity.progress > 0 ? activity.progress : nil, total: 1.0)
+                            .progressViewStyle(.linear).accessibilityLabel("Создание таймкодов")
+                    } else if activity.phase == .waiting,
+                              let current = studio.fileQueue.first(where: { $0.status == .running }) {
+                        Text("Сначала завершится расшифровка «" + current.fileName + "».")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                    }
+                    Text("При остановке готовая расшифровка сохранится.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
+            } else if let other = studio.timing, target.queueID != nil,
+                      document.segments.isEmpty || (document.includeSpeakers && !document.hasSpeakers) {
+                TimecodeStatusBar(studio: studio, activity: other, showDetails: false)
+                Text("Дождись завершения или останови задачу, чтобы создать таймкоды для этого файла.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle").font(.callout)
                     .foregroundStyle(Color(nsColor: .systemRed)).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                if !document.segments.isEmpty {
+                if !working && !document.segments.isEmpty {
                     Menu {
                         Button("Субтитры (.srt)") { document.export(target.filename, srt: true) }
                         Button("Текст с таймкодами (.txt)") { document.export(target.filename, srt: false) }
                     } label: { Label("Экспорт…", systemImage: "square.and.arrow.up") }
                     .fixedSize()
                 }
-                if working, let job = target.queueID {
-                    Button("Отменить обработку") { studio.onCancelFileTimecodes(job) }.dictationButton()
-                } else if let job = target.queueID, !document.loading,
+                if working, studio.timing?.phase != .stopping {
+                    Button("Продолжить в фоне") { studio.continueTimecodesInBackground() }
+                        .dictationButton(prominent: true)
+                        .accessibilityIdentifier("fari.timecodes.background")
+                } else if target.queueID != nil, studio.timing == nil, !document.loading,
                           document.segments.isEmpty || (document.includeSpeakers && !document.hasSpeakers) {
-                    Button(generateTitle) { document.stopPlayback(); studio.onGenerateFileTimecodes(job, document.includeSpeakers) }
-                        .dictationButton(prominent: true).disabled(studio.timingFileID != nil)
+                    Button(generateTitle) { document.stopPlayback(); studio.onGenerateFileTimecodes(target, document.includeSpeakers) }
+                        .dictationButton(prominent: true)
                         .accessibilityIdentifier("fari.timecodes.generate")
                 }
-                Spacer()
-                Button("Закрыть") { dismiss() }.dictationButton().keyboardShortcut(.cancelAction)
-            }
-            if !working, studio.timingFileID != nil, document.segments.isEmpty {
-                Text("Сейчас обрабатывается другой файл.").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button(working && studio.timing?.phase != .stopping ? "Остановить и закрыть" : "Закрыть") {
+                    studio.showTimecodes(nil)
+                }
+                .dictationButton().keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("fari.timecodes.close")
             }
         }
         .padding(21).frame(width: 475, alignment: .leading)
-        .task(id: target.id) { await document.load(target) }
+        .task(id: target.id) {
+            if working, let timing = studio.timing { document.includeSpeakers = timing.speakers }
+            await document.load(target)
+        }
         .onChange(of: studio.timingFileID) { previous, current in
             if previous == operationID && current != operationID { document.refresh(target) }
         }
