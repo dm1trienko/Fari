@@ -76,7 +76,7 @@ final class DictationApp: NSObject, NSApplicationDelegate {
     private var skipInsertion = false
     private var memoryConstrained = false
     private var shuttingDown = false
-    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+    private lazy var pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
     private var sessionAudioSource: LiveAudioSource?
     private var sourceCompletionNotice: String?
     private var waitingAfterSourceLoss: String?
@@ -946,12 +946,17 @@ final class DictationApp: NSObject, NSApplicationDelegate {
         phase = .recording(id)
         liveRecovery.begin(id: id, modelID: model.rawValue, audio: audio, temporary: storage == .untilTranscribed)
         lastLevelAt = 0
+        // Start opening the device before AppKit lays out the panel for the first time.
+        startAudio(LiveAudioRoute(source: studio.audioSource, microphoneID: studio.microphoneID),
+                   id: id, updatingSelection: false)
+        guard case .recording(let active) = phase, active == id else { return }
         display.show(shortcut: hotKey.shortcut, mode: hotKey.activationMode)
         display.configureAudioSource(title: audioHUDTitle, symbol: studio.audioSourceSymbol, options: { [weak self] in
             self?.audioHUDChoices() ?? []
         }, choose: { [weak self] route in self?.selectAudioRoute(route) })
-        startAudio(LiveAudioRoute(source: studio.audioSource, microphoneID: studio.microphoneID),
-                   id: id, updatingSelection: false)
+        display.setAudioSourceChanging(studio.audioSourceChanging)
+        display.setPreparingAudio(liveAudio.pendingRoute?.source == .microphone)
+        if archiveFailed { display.showAudioSourceNotice("Звук не сохраняется. Проверь место на диске.") }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.liveInput?.buffer === buffer else { return }
             if !self.canStartSelectedModel || (self.memoryConstrained && audio != nil && !self.archiveFailed) {
