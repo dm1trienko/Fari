@@ -123,7 +123,11 @@ def check_rebuild(root: Path):
         check_source_archive(root / (prefix + "Windows-source.zip"), src)
         env = os.environ.copy()
         env.pop("SourceRevisionId", None)
-        subprocess.run([sys.executable, "-B", "Windows/Packaging/Build.py", "--isolated"], env=env, cwd=src, check=True)
+        # Keep every tool's inherited working directory outside the temporary
+        # tree. The script, absolute project paths and release output all live
+        # under src. Build.py verifies the launch directory's SDK pin.
+        subprocess.run([sys.executable, "-B", str(src / "Windows/Packaging/Build.py"), "--isolated"],
+                       env=env, cwd=ROOT / "Windows", check=True)
         release = src / ".build/win/release"
         count = 0
         for suffix, directory, folder in (("Windows", "desktop", "Fari"), ("DeviceCheck", "device", "Fari-DeviceCheck")):
@@ -135,7 +139,7 @@ def check_rebuild(root: Path):
                     require(sha256(file) == expected, "Source rebuild differs: " + file.name)
                     count += 1
         require(count == 6, "Expected the desktop, CLI, diagnostics and three native dependencies")
-    print(f"PASS {count} identical application files rebuilt from the source ZIP without Git")
+        print(f"PASS {count} identical application files rebuilt from the source ZIP without Git", flush=True)
     print("PASS temporary source tree released and removed")
 
 
