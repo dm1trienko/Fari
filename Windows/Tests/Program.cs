@@ -27,6 +27,13 @@ public static class Program
         Console.WriteLine($"Fari {RuntimeInformation.FrameworkDescription} {RuntimeInformation.OSDescription} {RuntimeInformation.ProcessArchitecture}");
         try
         {
+            if (args is ["--test-models", var portable, var russian, var dialogue])
+            {
+                Test("Optional Windows models", () => ModelReleaseTests.Run(portable, russian, dialogue))
+                    .GetAwaiter().GetResult();
+                return 0;
+            }
+            if (args.Contains("--test-models")) throw new ArgumentException("Expected portable ZIP and both speech fixtures.");
             if (!args.Contains("--ui") && !args.Contains("--shell"))
             {
                 Test("Library & MCP",LibraryTests.Run).GetAwaiter().GetResult();
