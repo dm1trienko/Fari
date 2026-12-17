@@ -27,6 +27,11 @@ public static class Program
         Console.WriteLine($"Fari {RuntimeInformation.FrameworkDescription} {RuntimeInformation.OSDescription} {RuntimeInformation.ProcessArchitecture}");
         try
         {
+            if (args is ["--test-cable"])
+            {
+                Test("WASAPI two-source recording", RecordingTests.VirtualCable).GetAwaiter().GetResult();
+                return 0;
+            }
             if (args is ["--test-models", var portable, var russian, var dialogue])
             {
                 Test("Optional Windows models", () => ModelReleaseTests.Run(portable, russian, dialogue))

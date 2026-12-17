@@ -1,0 +1,73 @@
+namespace Fari.Tests;
+
+public static partial class RecordingTests
+{
+    // One disposable, initially soundless Windows VM. Never allow a physical
+    // input, a default microphone fallback, or a recording outside this test.
+    internal static async Task VirtualCable()
+    {
+        Check(OperatingSystem.IsWindows() && Console.IsInputRedirected &&
+              Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
+              Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true", "requires an isolated GitHub Windows VM");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(80));
+        var ct = limit.Token;
+        var platform = new WindowsAudioPlatform();
+        var devices = await platform.DevicesAsync(ct);
+        static bool Cable(AudioEndpoint device) =>
+            device.IsVirtual && device.Name.Contains("VB-Audio Virtual Cable", StringComparison.OrdinalIgnoreCase);
+        for (int i = 0; i < 30 && (devices.Inputs.Count == 0 || !devices.Outputs.Any(d => d.IsDefault)); i++)
+        {
+            await Task.Delay(500, ct);
+            devices = await platform.DevicesAsync(ct);
+        }
+        Console.WriteLine($"cable_endpoints inputs={devices.Inputs.Count} outputs={devices.Outputs.Count}");
+        Check(devices.ProcessLoopback && devices.Inputs.Count == 1 && devices.Inputs.All(Cable) &&
+              devices.Inputs[0].Name.StartsWith("CABLE Output", StringComparison.OrdinalIgnoreCase) &&
+              devices.Outputs.All(Cable) && devices.Outputs.Any(d => d.IsDefault),
+              "expected only the verified virtual cable endpoints");
+        string root = Directory.CreateTempSubdirectory("Fari-WASAPI-").FullName;
+        try
+        {
+            using var store = new RecordingLibrary(root);
+            store.Load();
+            await using var engine = new RecordingEngine(platform, store);
+            var cable = RecorderSource.Mic(devices.Inputs.Single().Uid, "Virtual cable");
+            var system = RecorderSource.System;
+            var profile = new RecorderProfile
+            {
+                Mode = RecorderMode.Conversation, Sources = [cable, system], Quality = RecorderQuality.Wav,
+                AutoTranscribe = false, FallbackMic = false
+            };
+            await engine.StartAsync(profile, ct);
+            Check(engine.Status.Phase == RecordingPhase.Recording, "recording both WASAPI streams");
+            Console.WriteLine("CABLE_READY");
+            // The test runner launches a separate process tree. Windows correctly
+            // excludes the recorder and its own children from the system track.
+            Check(await Console.In.ReadLineAsync(ct) == "STOP", "the independent generator exited unexpectedly");
+            await Task.Delay(500, ct);
+            var session = await engine.StopAsync(ct) ?? throw new InvalidOperationException("No recording");
+            Check(session.Tracks.Count == 2, "expected two audio tracks");
+            var a = Samples(store, session, cable.Id);
+            var b = Samples(store, session, system.Id);
+            Check(a.Length == b.Length && a.Length > AudioClock.Rate, "WASAPI recordings must share one timeline");
+            static bool Match(string channel, short[] samples)
+            {
+                var detector = new DeviceCheck.Detector();
+                float[] block = new float[960];
+                for (int at = 0; at < samples.Length; at += block.Length)
+                {
+                    int n = Math.Min(block.Length, samples.Length - at);
+                    for (int i = 0; i < n; i++) block[i] = samples[at + i] / 32768f;
+                    detector.Add(block.AsSpan(0, n));
+                }
+                Console.WriteLine($"{channel} frames={detector.Frames} peak={samples.Max(x => Math.Abs((int)x))} " +
+                                  $"tone_sequence={(detector.Match ? "matched" : "missing")}");
+                return detector.Match;
+            }
+            bool inputOk = Match("virtual_input", a);
+            bool systemOk = Match("system_loopback", b);
+            Check(inputOk && systemOk, "expected the full 700/1100/700 Hz sequence on BOTH saved tracks");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+}

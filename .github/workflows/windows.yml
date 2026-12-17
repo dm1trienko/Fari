@@ -34,6 +34,43 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
+  audio:
+    name: Verify two recorded tracks on a virtual cable
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/windows/'))
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: Windows/global.json
+      - name: Build recorder tests and the independent signal generator
+        shell: pwsh
+        working-directory: Windows
+        run: |
+          foreach ($project in 'Tests/Fari.Tests.csproj','Tests/DeviceCheck/DeviceCheck.csproj') {
+            dotnet restore $project --locked-mode
+            if ($LASTEXITCODE) { throw 'Restore failed' }
+            dotnet build $project -c Release --no-restore -warnaserror
+            if ($LASTEXITCODE) { throw 'Build failed' }
+          }
+      - name: Prepare a signed cable on a disposable audio-only machine
+        shell: pwsh
+        run: ./Windows/Tests/VirtualCable.ps1
+      - name: Detect the three tones in the app, virtual input and system WAV tracks
+        shell: pwsh
+        run: |
+          python -B Windows/Tests/VirtualCable.py
+          if ($LASTEXITCODE -ne 0) { throw "Virtual recording check failed ($LASTEXITCODE)." }
+          'Three tones passed process capture and both saved tracks. This job uses a virtual device only.' >> $env:GITHUB_STEP_SUMMARY
+
   media:
     name: FFmpeg for Windows
     runs-on: ubuntu-24.04
