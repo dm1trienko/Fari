@@ -61,14 +61,10 @@ jobs:
             dotnet build $project -c Release --no-restore -warnaserror
             if ($LASTEXITCODE) { throw 'Build failed' }
           }
-      - name: Prepare a signed cable on a disposable audio-only machine
-        shell: pwsh
-        run: ./Windows/Tests/VirtualCable.ps1
-      - name: Detect the three tones in the app, virtual input and system WAV tracks
+      - name: Test process loopback and two WAV tracks with an isolated signed cable
         shell: pwsh
         run: |
-          python -B Windows/Tests/VirtualCable.py
-          if ($LASTEXITCODE -ne 0) { throw "Virtual recording check failed ($LASTEXITCODE)." }
+          ./Windows/Tests/VirtualCable.ps1
           'Three tones passed process capture and both saved tracks. This job uses a virtual device only.' >> $env:GITHUB_STEP_SUMMARY
 
   media:

@@ -39,7 +39,7 @@ try {
     Assert-TestPublisher 'devgen.exe' 'O=Microsoft Corporation'
 
     # VB-CABLE is an independent test fixture, downloaded from the author.
-    # No trust-store, microphone privacy, volume or signature policy changes.
+    # No trust-store, volume or signature policy changes.
     $cable = 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip'
     Invoke-WebRequest -Uri $cable -OutFile cable.zip -MaximumRetryCount 2 -RetryIntervalSec 4
     Assert-TestDigest 'cable.zip' 'bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90'
@@ -54,4 +54,36 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Virtual cable not ready ($LASTEXITCODE)" }
 } finally {
     Pop-Location
+}
+
+# The Server image has no interactive microphone prompt. This is the only
+# job with an input. Double-check the signed virtual devices before configuring
+# the test VM, and don't override any existing administrator policy.
+$endpoints = @()
+for ($attempt = 0; $attempt -lt 20; $attempt++) {
+    $endpoints = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='AudioEndpoint' AND Present=TRUE")
+    if ($endpoints.Count -ge 2) { break }
+    Start-Sleep -Milliseconds 500
+}
+if ($endpoints.Count -lt 2 -or @($endpoints | Where-Object { $_.Name -notlike 'CABLE *(VB-Audio Virtual Cable)' }).Count -gt 0) {
+    throw 'Only the temporary VB-CABLE endpoints are allowed.'
+}
+$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+$value = 'LetAppsAccessMicrophone'
+$created = -not (Test-Path -LiteralPath $key)
+if ($created) { New-Item -Path $key -ErrorAction Stop | Out-Null }
+$configured = $false
+try {
+    if ((Get-Item -LiteralPath $key).GetValueNames() -contains $value) {
+        throw 'Preconfigured audio policy found. Refusing to modify it.'
+    }
+    New-ItemProperty -LiteralPath $key -Name $value -PropertyType DWord -Value 1 | Out-Null
+    $configured = $true
+    python -B "$PSScriptRoot\VirtualCable.py"
+    if ($LASTEXITCODE -ne 0) { throw "Virtual recording check failed ($LASTEXITCODE)" }
+} finally {
+    if ($configured) { Remove-ItemProperty -LiteralPath $key -Name $value }
+    $current = Get-Item -LiteralPath $key
+    if ($created -and $current.ValueCount -eq 0 -and $current.SubKeyCount -eq 0) { Remove-Item -LiteralPath $key }
+    Write-Output 'Restored disposable VM audio policy.'
 }
