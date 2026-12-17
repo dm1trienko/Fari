@@ -10,6 +10,7 @@ from pathlib import Path
 import posixpath
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -63,7 +64,7 @@ def artifacts(root: Path):
     return root / (prefix + "Setup-x64.exe"), root / (prefix + "Windows-x64.zip")
 
 
-def check_source_archive(archive: Path):
+def check_source_archive(archive: Path, unpack: Path | None = None):
     """Verify every project source against the committed Git blob, even on a CRLF checkout."""
     entries = subprocess.check_output(
         ["git", "ls-tree", "-r", "-z", "HEAD", "--", "Windows", *SHARED], cwd=ROOT)
@@ -73,13 +74,47 @@ def check_source_archive(archive: Path):
         expected[name.decode("utf-8")] = meta.split()[-1].decode("ascii")
     require(set(SHARED) <= expected.keys(), "Missing shared build inputs in Git")
     with zipfile.ZipFile(archive) as source:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip() + b"\n"
+        require(source.read("Fari-source/SOURCE_REVISION") == commit, "Source revision differs from Git")
+        # Only materialize verified project inputs, never arbitrary archive
+        # entries or additional MSBuild targets next to the projects.
+        if unpack:
+            (unpack / "SOURCE_REVISION").write_bytes(commit)
         for path, digest in expected.items():
             contents = source.read("Fari-source/" + path)
             actual = hashlib.sha1(f"blob {len(contents)}\0".encode() + contents).hexdigest()
             require(actual == digest, "Source archive differs from Git: " + path)
+            if unpack:
+                target = unpack / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(contents)
         require(all(name.removeprefix("Fari-source/") in expected for name in source.namelist()
                     if name.startswith("Fari-source/Windows/")), "Untracked Windows source in package")
     print(f"PASS {len(expected)} packaged project files match their Git blobs", flush=True)
+
+
+def check_rebuild(root: Path):
+    """Rebuild the .NET payload without a checkout and compare the shipped PE files."""
+    prefix = "Fari-" + VERSION + "-"
+    with tempfile.TemporaryDirectory(prefix="Fari-") as work:
+        src = Path(work) / "Сборка Fari"
+        src.mkdir()
+        check_source_archive(root / (prefix + "Windows-source.zip"), src)
+        env = os.environ.copy()
+        env.pop("SourceRevisionId", None)
+        subprocess.run([sys.executable, "-B", "Windows/Packaging/Build.py"], env=env, cwd=src, check=True)
+        release = src / ".build/win/release"
+        count = 0
+        for suffix, directory, folder in (("Windows", "desktop", "Fari"), ("DeviceCheck", "device", "Fari-DeviceCheck")):
+            with zipfile.ZipFile(root / (prefix + suffix + "-x64.zip")) as package:
+                for file in sorted((release / directory).iterdir()):
+                    if file.suffix.lower() not in {".exe", ".dll"}:
+                        continue
+                    expected = hashlib.sha256(package.read(folder + "/" + file.name)).hexdigest()
+                    require(sha256(file) == expected, "Source rebuild differs: " + file.name)
+                    count += 1
+        require(count == 6, "Expected the desktop, CLI, diagnostics and three native dependencies")
+        print(f"PASS {count} identical application files rebuilt from the source ZIP without Git")
 
 
 def check_packages(location: Path, portable: Path):
@@ -315,10 +350,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / ("dist/windows-" + VERSION))
     parser.add_argument("--runner-test", action="store_true", help="disposable GitHub-hosted runner only")
+    parser.add_argument("--rebuild", action="store_true", help="compare a source rebuild with the checkout and ZIPs")
     args = parser.parse_args()
     pair = artifacts(args.output.resolve())
-    if args.runner_test:
+    if args.rebuild:
+        check_rebuild(args.output.resolve())
+    elif args.runner_test:
         check_source_archive(args.output / f"Fari-{VERSION}-Windows-source.zip")
+    if args.runner_test:
         runner_test(*pair)
 
 

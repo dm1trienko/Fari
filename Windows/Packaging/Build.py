@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 
 WINDOWS = Path(__file__).resolve().parents[1]
@@ -12,6 +13,20 @@ ROOT = WINDOWS.parent
 WORK = ROOT / ".build/win"
 TESTS = "Tests/Fari.Tests.csproj"
 DEVICE = "Tests/DeviceCheck/DeviceCheck.csproj"
+
+
+def archived_revision() -> str | None:
+    # A checkout gets this metadata from the SDK. Source distributions need
+    # the same commit suffix on AssemblyInformationalVersion without .git.
+    path = ROOT / "SOURCE_REVISION"
+    if (ROOT / ".git").exists() or not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 42:
+        raise ValueError("Invalid SOURCE_REVISION")
+    revision = path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid SOURCE_REVISION")
+    return revision
 
 
 def main() -> None:
@@ -23,6 +38,8 @@ def main() -> None:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    if revision := archived_revision():
+        env["SourceRevisionId"] = revision
     if args.test and os.name != "nt":
         parser.error("--test requires a Windows runner. See Windows/TESTING.md for cross-platform tests.")
 

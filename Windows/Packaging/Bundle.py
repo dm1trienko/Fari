@@ -15,6 +15,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+from Build import archived_revision
 from Installer import validate_executable, sha256
 
 HERE = Path(__file__).resolve().parent
@@ -94,6 +95,17 @@ def copy_sources(dest: Path, shared=False) -> None:
     if shared:
         for relative in SHARED:
             copy(ROOT / relative, dest / relative)
+
+
+def write_source_revision(dest: Path) -> None:
+    revision = archived_revision()
+    if (ROOT / ".git").exists() and shutil.which("git"):
+        changed = subprocess.check_output(
+            ["git", "status", "--porcelain", "--", "Windows", *SHARED], cwd=ROOT)
+        if not changed:
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if revision:
+        (dest / "SOURCE_REVISION").write_bytes((revision + "\n").encode("ascii"))
 
 
 def vendor_sources(args, dest: Path) -> None:
@@ -188,6 +200,7 @@ def make(args) -> None:
         base = Path(temp)
         main, device, source = base / "Fari", base / "Fari-DeviceCheck", base / "Fari-source"
         copy_sources(source, shared=True)
+        write_source_revision(source)
         if (ROOT / "Sources/TinyDictation/RecorderModels.swift").is_file():
             for relative in INTEROP:
                 copy(ROOT / relative, source / relative)

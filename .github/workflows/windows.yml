@@ -148,8 +148,8 @@ jobs:
         run: python Windows/Packaging/NSIS.py
       - name: Build setup, portable, diagnostics and source archives
         run: python Windows/Packaging/Bundle.py --makensis .build/win/tools/nsis-3.13/makensis.exe --output dist/windows
-      - name: Verify setup, start the GUI, check CLI and MCP, upgrade and uninstall
-        run: python Windows/Packaging/Verify.py --runner-test --output dist/windows
+      - name: Rebuild from source ZIP, verify setup, GUI, CLI, MCP, upgrade and uninstall
+        run: python Windows/Packaging/Verify.py --rebuild --runner-test --output dist/windows
       - name: Start and stop an actual WASAPI session isolated to an idle child
         if: "!cancelled() && steps.publish.outcome == 'success'"
         shell: pwsh
