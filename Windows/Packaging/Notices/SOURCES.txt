@@ -1,0 +1,113 @@
+Fari for Windows x64
+Sources of third-party notices
+==============================
+
+NuGet packages used at runtime
+-----------------------------
+
+https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.win-x64/10.0.16
+https://www.nuget.org/packages/Avalonia/11.3.24
+https://www.nuget.org/packages/Avalonia.Angle.Windows.Natives/2.1.25547.20250602
+https://www.nuget.org/packages/Avalonia.Desktop/11.3.24
+https://www.nuget.org/packages/Avalonia.Fonts.Inter/11.3.24
+https://www.nuget.org/packages/Avalonia.FreeDesktop/11.3.24
+https://www.nuget.org/packages/Avalonia.Native/11.3.24
+https://www.nuget.org/packages/Avalonia.Remote.Protocol/11.3.24
+https://www.nuget.org/packages/Avalonia.Skia/11.3.24
+https://www.nuget.org/packages/Avalonia.Themes.Fluent/11.3.24
+https://www.nuget.org/packages/Avalonia.Win32/11.3.24
+https://www.nuget.org/packages/Avalonia.X11/11.3.24
+https://www.nuget.org/packages/HarfBuzzSharp/8.3.1.1
+https://www.nuget.org/packages/HarfBuzzSharp.NativeAssets.Win32/8.3.1.1
+https://www.nuget.org/packages/MicroCom.Runtime/0.11.0
+https://www.nuget.org/packages/NAudio.Core/2.4.0
+https://www.nuget.org/packages/NAudio.Wasapi/2.4.0
+https://www.nuget.org/packages/SkiaSharp/2.88.9
+https://www.nuget.org/packages/SkiaSharp.NativeAssets.Win32/2.88.9
+https://www.nuget.org/packages/Tmds.DBus.Protocol/0.21.3
+
+Build tools and native assets for other targets
+---------------------------------------------
+
+https://www.nuget.org/packages/Avalonia.BuildServices/11.3.2
+https://www.nuget.org/packages/HarfBuzzSharp.NativeAssets.Linux/8.3.1.1
+https://www.nuget.org/packages/HarfBuzzSharp.NativeAssets.WebAssembly/8.3.1.1
+https://www.nuget.org/packages/HarfBuzzSharp.NativeAssets.macOS/8.3.1.1
+https://www.nuget.org/packages/SkiaSharp.NativeAssets.Linux/2.88.9
+https://www.nuget.org/packages/SkiaSharp.NativeAssets.WebAssembly/2.88.9
+https://www.nuget.org/packages/SkiaSharp.NativeAssets.macOS/2.88.9
+
+Original notices
+----------------
+
+ANGLE-LICENSE.txt is the LICENSE file in Avalonia.Angle.Windows.Natives.
+The two SkiaSharp-HarfBuzzSharp files are LICENSE.txt and
+THIRD-PARTY-NOTICES.txt from the Win32 native packages.
+The supplemental ANGLE and Skia notices include individual source URLs.
+NSIS-COPYING.txt is the COPYING file distributed with NSIS 3.13.
+
+Avalonia-LICENSE.txt
+https://github.com/AvaloniaUI/Avalonia/blob/33b76110c35c1e5843fecb309f56f995bd4b0c14/licence.md
+
+Avalonia-THIRD-PARTY-NOTICES.txt
+https://github.com/AvaloniaUI/Avalonia/blob/33b76110c35c1e5843fecb309f56f995bd4b0c14/NOTICE.md
+
+Avalonia.BuildServices-LICENSE.txt
+https://github.com/AvaloniaUI/Avalonia.BuildServices/blob/777f975b0a0cecf0311273711d56697212c558c0/LICENSE
+
+MicroCom-LICENSE.txt
+https://github.com/kekekeks/MicroCom/blob/7e773759cfc1012a5d080d4129c4718a662884b0/LICENSE
+
+NAudio-LICENSE.txt
+https://github.com/naudio/NAudio/blob/7c855e6737435f781dcbac782930a0de7a13cb2b/license.txt
+
+Tmds.DBus-COPYING.txt
+https://github.com/tmds/Tmds.DBus/blob/8cb04f66c330b64244e996ff68f685f27f7381a0/COPYING
+
+Inter-OFL.txt
+https://github.com/rsms/inter/blob/0a5106e0bde18df09374066bf3a7998e3546307d/LICENSE.txt
+
+ANGLE-LICENSE.txt
+https://github.com/AvaloniaUI/angle/blob/cb8b4e1307a9d8f5ff56b8c5973bea4158ffead8/LICENSE
+
+Apache-2.0.txt
+https://www.apache.org/licenses/LICENSE-2.0.txt
+
+NSIS-COPYING.txt
+https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/
+
+MPL-1.1.txt
+https://www.mozilla.org/media/MPL/1.1/index.0c5913925d40.txt
+
+Skia-LICENSE.txt
+https://github.com/mono/skia/blob/4bed689c9c9eb77a120c6a9d54af6a572c85d1c2/LICENSE
+
+HarfBuzz-COPYING.txt
+https://github.com/harfbuzz/harfbuzz/blob/2b3631a866b3077d9d675caa4ec9010b342b5a7c/COPYING
+
+HarfBuzz-COPYING.txt
+https://github.com/harfbuzz/harfbuzz/blob/4584bcdc326564829d3cee3572386c90e4fd1974/COPYING
+
+Version references
+------------------
+
+The Roboto Light font in Avalonia.Dialogs.dll matches the following source asset.
+https://github.com/AvaloniaUI/Avalonia/blob/33b76110c35c1e5843fecb309f56f995bd4b0c14/src/Avalonia.Dialogs/Assets/Roboto-Light.ttf
+
+The Inter font files identify revision 0a5106e0b in their version metadata.
+https://github.com/rsms/inter/tree/0a5106e0bde18df09374066bf3a7998e3546307d
+
+The MicroCom.Runtime package identifies the upstream repository without
+a commit hash. The referenced source revision declares version 0.11.0.
+https://github.com/kekekeks/MicroCom/blob/7e773759cfc1012a5d080d4129c4718a662884b0/Directory.Build.props
+
+SkiaSharp 2.88.9 and HarfBuzzSharp 8.3.1.1 identify separate Skia revisions.
+The HarfBuzz versions referenced by these revisions have identical COPYING files.
+
+SkiaSharp 2.88.9
+https://github.com/mono/SkiaSharp/tree/9699cdf046a989423a5e5eca68e7fd813486d81c/externals
+https://github.com/mono/skia/blob/4bed689c9c9eb77a120c6a9d54af6a572c85d1c2/DEPS
+
+HarfBuzzSharp 8.3.1.1
+https://github.com/mono/SkiaSharp/tree/64f24b1cddb68d30ec0ac6b661964178fc21d5ec/externals
+https://github.com/mono/skia/blob/30abf4a0dcd3006f3a555e46906151e486f87b6e/DEPS

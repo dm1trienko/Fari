@@ -1,0 +1,114 @@
+Fari for Windows x64
+Third-party licenses and notices
+================================
+
+This directory covers the Windows desktop and command-line applications,
+their NuGet dependencies, the embedded fonts and the installer.
+See SOURCES.txt for the corresponding package versions and upstream files.
+The remaining components have separate notices under licenses/.
+
+.NET
+----
+
+Microsoft.NETCore.App.Runtime.win-x64 10.0.16
+  licenses/DotNet/LICENSE.TXT
+  licenses/DotNet/THIRD-PARTY-NOTICES.TXT
+
+User interface
+--------------
+
+  Avalonia 11.3.24
+  Avalonia.Desktop 11.3.24
+  Avalonia.Fonts.Inter 11.3.24
+  Avalonia.FreeDesktop 11.3.24
+  Avalonia.Native 11.3.24
+  Avalonia.Remote.Protocol 11.3.24
+  Avalonia.Skia 11.3.24
+  Avalonia.Themes.Fluent 11.3.24
+  Avalonia.Win32 11.3.24
+  Avalonia.X11 11.3.24
+
+Copyright 2013-2026 © The AvaloniaUI Project
+  Avalonia-LICENSE.txt (MIT)
+  Avalonia-THIRD-PARTY-NOTICES.txt
+  Apache-2.0.txt (includes the license referenced by the RichTextKit notice)
+
+Inter 3.019, embedded in Avalonia.Fonts.Inter
+Thin, Light, Regular, Medium, SemiBold and Bold
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+  Inter-OFL.txt (SIL Open Font License 1.1)
+
+Roboto Light 2.137 (2017), embedded in Avalonia.Dialogs.dll
+Copyright 2011 Google Inc. All Rights Reserved.
+Roboto is a trademark of Google.
+  Apache-2.0.txt
+
+Audio and interop
+-----------------
+
+NAudio.Core 2.4.0
+NAudio.Wasapi 2.4.0
+© Mark Heath 2026
+  NAudio-LICENSE.txt (MIT)
+
+MicroCom.Runtime 0.11.0
+Copyright 2021 © Nikita Tsukanov
+  MicroCom-LICENSE.txt (MIT)
+
+Tmds.DBus.Protocol 0.21.3
+  Tmds.DBus-COPYING.txt (MIT)
+
+Graphics and text
+-----------------
+
+Avalonia.Angle.Windows.Natives 2.1.25547.20250602
+Copyright 2013-2025 © The AvaloniaUI Project
+  ANGLE-LICENSE.txt (from the Windows native package)
+  ANGLE-THIRD-PARTY-NOTICES.txt (supplemental source notices)
+  Apache-2.0.txt
+
+SkiaSharp 2.88.9
+SkiaSharp.NativeAssets.Win32 2.88.9
+HarfBuzzSharp 8.3.1.1
+HarfBuzzSharp.NativeAssets.Win32 8.3.1.1
+© Microsoft Corporation. All rights reserved.
+
+Both native packages contain identical copies of the following files.
+  SkiaSharp-HarfBuzzSharp-LICENSE.txt (MIT)
+  SkiaSharp-HarfBuzzSharp-THIRD-PARTY-NOTICES.txt
+
+Additional notices from the upstream native library sources
+  Skia-LICENSE.txt
+  Skia-THIRD-PARTY-NOTICES.txt
+  MPL-1.1.txt (see libgifcodec in Skia-THIRD-PARTY-NOTICES.txt)
+  HarfBuzz-COPYING.txt
+
+This software is based in part on the work of the Independent JPEG Group.
+This product includes DNG technology under license by Adobe Systems Incorporated.
+
+Installer
+---------
+
+The Windows setup executable uses NSIS 3.13 with LZMA compression.
+  NSIS-COPYING.txt
+
+Build and other targets
+-----------------------
+
+These packages appear in the NuGet lock file. The Windows x64 runtime
+does not load them.
+
+Avalonia.BuildServices 11.3.2
+Copyright 2023-2025 © The AvaloniaUI Project
+  Avalonia.BuildServices-LICENSE.txt (MIT)
+
+  HarfBuzzSharp.NativeAssets.Linux 8.3.1.1
+  HarfBuzzSharp.NativeAssets.WebAssembly 8.3.1.1
+  HarfBuzzSharp.NativeAssets.macOS 8.3.1.1
+  SkiaSharp.NativeAssets.Linux 2.88.9
+  SkiaSharp.NativeAssets.WebAssembly 2.88.9
+  SkiaSharp.NativeAssets.macOS 2.88.9
+
+Their license and notice files are identical to the Windows native packages.
+  SkiaSharp-HarfBuzzSharp-LICENSE.txt
+  SkiaSharp-HarfBuzzSharp-THIRD-PARTY-NOTICES.txt

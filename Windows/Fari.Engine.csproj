@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="Fari.Tests" />
+    <InternalsVisibleTo Include="Fari" />
+    <InternalsVisibleTo Include="Fari.Cli" />
+    <InternalsVisibleTo Include="Fari.DeviceCheck" />
+    <Compile Include="Files/FileArchive.cs" />
+    <Compile Include="Core/**/*.cs;Audio/**/*.cs;Recording/**/*.cs;Library/**/*.cs;Speech/**/*.cs;Media/**/*.cs;Services/**/*.cs;Platform/**/*.cs;Styles/**/*.cs" Exclude="Platform/Views/**/*.cs;Styles/Views/**/*.cs" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.4.0" />
+    <PackageReference Include="NAudio.Core" Version="2.4.0" />
+  </ItemGroup>
+</Project>

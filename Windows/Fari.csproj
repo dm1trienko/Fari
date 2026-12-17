@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <ApplicationManifest>App/app.manifest</ApplicationManifest>
+    <ApplicationIcon>App/Fari.ico</ApplicationIcon>
+    <AssemblyName>Fari</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="App/**/*.cs;Studio/**/*.cs;Platform/Views/**/*.cs;Files/**/*.cs;Styles/Views/**/*.cs" Exclude="Files/FileArchive.cs" />
+    <InternalsVisibleTo Include="Fari.Tests" />
+    <AvaloniaResource Include="App/Fari.ico" />
+    <ProjectReference Include="Fari.Engine.csproj" />
+    <PackageReference Include="Avalonia.Desktop" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,122 @@
+name: Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - 'windows/**'
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows.yml'
+      - 'Runtime/giga_worker.py'
+      - 'scripts/ffmpeg-source.conf'
+      - 'scripts/tinyasr-files.sha1'
+      - 'scripts/giga-manifest.json'
+      - 'licenses/**'
+  pull_request:
+    paths:
+      - 'Windows/**'
+      - '.github/workflows/windows.yml'
+      - 'Runtime/giga_worker.py'
+      - 'scripts/ffmpeg-source.conf'
+      - 'scripts/tinyasr-files.sha1'
+      - 'scripts/giga-manifest.json'
+      - 'licenses/**'
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  media:
+    name: FFmpeg for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build offline-only FFmpeg and ffprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash Windows/Packaging/Media.sh media-drop/resources
+          source scripts/ffmpeg-source.conf
+          mkdir -p media-drop/media
+          cp ".build/win/media/ffmpeg-$FFMPEG_VERSION.tar.xz" media-drop/media/
+      - name: Generate the synthetic utterance for all speech tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends espeak-ng sox libsox-fmt-base
+          espeak-ng -v en-us -s 150 -w test-en.wav "The meeting starts tomorrow morning. We bought two tickets for the train."
+          sox -D test-en.wav -r 48000 -b 16 -c 1 media-drop/fixture.wav gain -3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-media
+          path: media-drop/
+          if-no-files-found: error
+          retention-days: 2
+
+  desktop:
+    name: Fari for Windows
+    needs: media
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: Windows/global.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-media
+          path: .build/win
+      - name: Build TinyASR and verify pinned weights
+        run: python Windows/Packaging/TinyASR.py --output .build/win/resources --source .build/win/source/vendor/tinyasr
+      - name: Restore locked dependencies, publish and exercise Windows binaries
+        shell: pwsh
+        run: |
+          $env:FARI_SPEECH_WAV = (Resolve-Path .build/win/fixture.wav).Path
+          python Windows/Packaging/Build.py --test
+      - name: Check Windows audio API with a synthetic child process when available
+        shell: pwsh
+        run: |
+          & ./.build/win/release/device/Fari.DeviceCheck.exe --test-app
+          if ($LASTEXITCODE -eq 77) {
+            Write-Output '::notice::No suitable sound endpoint for the process test. Hardware was not verified.'
+            exit 0
+          }
+          exit $LASTEXITCODE
+      - name: Fetch and verify portable NSIS
+        run: python Windows/Packaging/NSIS.py
+      - name: Build setup, portable, diagnostics and source archives
+        run: python Windows/Packaging/Bundle.py --makensis .build/win/tools/nsis-3.13/makensis.exe --output dist/windows
+      - name: Verify setup, start the GUI, check CLI and MCP, upgrade and uninstall
+        run: python Windows/Packaging/Verify.py --runner-test --output dist/windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Fari-Windows-x64
+          path: dist/windows/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: Windows-UI-tests
+          path: .build/win/release/screens/
+          if-no-files-found: warn
+          retention-days: 7

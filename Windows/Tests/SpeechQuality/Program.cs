@@ -1,0 +1,98 @@
+using Fari;
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+
+if (args.Length < 2)
+{
+    Console.Error.WriteLine("SpeechQuality <assets> <wav-directory> [--stress] [auto ru,en live ...]");
+    return 2;
+}
+
+Console.OutputEncoding = new UTF8Encoding(false);
+string assets = Path.GetFullPath(args[0]);
+string folder = Path.GetFullPath(args[1]);
+using var sampleList = Assembly.GetExecutingAssembly().GetManifestResourceStream("samples.json")!;
+using var corpus = JsonDocument.Parse(sampleList);
+using var switches = Assembly.GetExecutingAssembly().GetManifestResourceStream("switches.json")!;
+using var stress = JsonDocument.Parse(switches);
+int firstMode = args.Length > 2 && args[2] == "--stress" ? 3 : 2;
+string[] modes = args.Length > firstMode ? args[firstMode..] : ["auto", "auto-ru", "ru", "ru,en:4", "ru,en", "ru,en:12", "live", "uk"];
+var entries = corpus.RootElement.EnumerateArray().AsEnumerable();
+if (firstMode == 3) entries = entries.Concat(stress.RootElement.EnumerateArray());
+foreach (var entry in entries)
+{
+    string sample = entry.GetProperty("key").GetString()!;
+    bool ukrainian = entry.GetProperty("group").GetString() == "uk";
+    string source = Path.Combine(folder, sample + ".wav");
+    foreach (string mode in modes)
+    {
+        if (ukrainian && mode is not ("uk" or "auto" or "auto-ru") || !ukrainian && mode == "uk") continue;
+        CultureInfo.CurrentUICulture = new CultureInfo(mode == "auto" ? "en-US" : "ru-RU");
+        var timer = Stopwatch.StartNew();
+        using var speech = new SpeechService(assets, Path.Combine(folder, "unused-models"));
+        string result;
+        if (mode == "live")
+        {
+            // Exercise the real 48 kHz dictation input and uneven sentence endings.
+            using var stream = speech.OpenStream();
+            float[] mono = ReadFixture(source);
+            for (int i = 0; i < mono.Length; i += 960)
+                stream.Push(mono.AsSpan(i, Math.Min(mono.Length - i, 960)));
+            result = stream.Finish();
+        }
+        else if (mode.Contains(':'))
+        {
+            string[] parts = mode.Split(':');
+            speech.Language = parts[0];
+            result = CompareBeam(source, assets, speech.Language, uint.Parse(parts[1], CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            speech.Language = mode == "auto-ru" ? "auto" : mode;
+            var phrases = await speech.RecognizeAsync(source, Guid.Empty);
+            result = string.Join(' ', phrases.Select(p => p.Text));
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new { sample, mode, result, ms = timer.ElapsedMilliseconds }));
+    }
+}
+return 0;
+
+static string CompareBeam(string source, string assets, string language, uint width)
+{
+    using var wave = new SpeechWave(source);
+    var timeline = new SpeechTimeline(Guid.Empty, wave.Duration, TinySession.LeadSeconds);
+    using var session = new TinySession(assets, timeline, false, language, width);
+    var block = new float[SpeechWave.Block];
+    int count;
+    while ((count = wave.Read(block)) > 0) session.Push(block.AsSpan(0, count));
+    session.Finish();
+    return string.Join(' ', timeline.Finish().Select(p => p.Text));
+}
+
+// Only the generated 48 kHz mono PCM16 clips in samples.json are accepted.
+static float[] ReadFixture(string path)
+{
+    using var reader = new BinaryReader(File.OpenRead(path));
+    if (reader.ReadUInt32() != 0x46464952) throw new InvalidDataException(path);
+    _ = reader.ReadUInt32();
+    if (reader.ReadUInt32() != 0x45564157) throw new InvalidDataException(path);
+    bool pcm = false;
+    while (reader.BaseStream.Position + 8 <= reader.BaseStream.Length)
+    {
+        uint tag = reader.ReadUInt32();
+        int length = reader.ReadInt32();
+        long next = reader.BaseStream.Position + length + (length & 1);
+        if (length < 0 || next > reader.BaseStream.Length) throw new InvalidDataException(path);
+        if (tag == 0x20746d66 && length >= 16)
+            pcm = reader.ReadUInt16() == 1 && reader.ReadUInt16() == 1 && reader.ReadInt32() == 48000
+                && reader.ReadInt32() == 96000 && reader.ReadUInt16() == 2 && reader.ReadUInt16() == 16;
+        if (tag == 0x61746164 && pcm && length is > 0 and < 8_000_000 && length % 2 == 0)
+            return MemoryMarshal.Cast<byte, short>(reader.ReadBytes(length)).ToArray().Select(x => x / 32768f).ToArray();
+        reader.BaseStream.Position = next;
+    }
+    throw new InvalidDataException(path);
+}

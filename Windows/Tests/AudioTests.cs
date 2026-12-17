@@ -1,0 +1,273 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using NAudio.CoreAudioApi;
+
+namespace Fari.Tests;
+
+/// Synthetic audio and API checks only. This suite does not enumerate other
+/// apps, start playback, activate a tap, request consent or open a microphone.
+public static class AudioTests
+{
+    private static void Check(bool ok, string detail)
+    {
+        if (!ok) throw new InvalidOperationException("Windows audio: " + detail);
+    }
+
+    private static void Reject<T>(Action body, string detail) where T : Exception
+    {
+        try { body(); }
+        catch (T) { return; }
+        throw new InvalidOperationException("Windows audio unexpectedly accepted " + detail);
+    }
+
+    public static async Task Run()
+    {
+        Routes();
+        Applications();
+        ClockAndPcm();
+        NativeLayout();
+        await Output();
+        await AudioSpeakerTests.Run();
+        if (OperatingSystem.IsWindows()) WindowsApi();
+        else
+        {
+            var platform = new WindowsAudioPlatform();
+            Check(!WindowsAudioPlatform.ProcessLoopbackSupported && await platform.DevicesAsync() == AudioDevices.Empty,
+                "unexpected non-Windows devices");
+            try
+            {
+                await platform.StartInputAsync(RecorderSource.System, _ => { }, _ => { });
+                Check(false, "foreign platform opened WASAPI");
+            }
+            catch (PlatformNotSupportedException) { }
+        }
+        var cancelled = new CancellationToken(true);
+        try
+        {
+            await new WindowsAudioPlatform().StartInputAsync(RecorderSource.Mic(), _ => { }, _ => { }, cancelled);
+            Check(false, "cancelled input opened");
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static void Routes()
+    {
+        var mic = RecorderSource.Mic();
+        var app = RecorderSource.App(@"exe:C:\Calls\Call.exe", "Call");
+        var system = RecorderSource.System;
+        var other = RecorderSource.App(@"exe:C:\Music\Player.exe", "Music");
+        var profile = new RecorderProfile { Sources = [mic, app, system] };
+        var copy = WindowsAudioPlatform.Normalize(profile);
+        Check(system.ExcludeIds.Count == 0 && copy.Sources[2].ExcludeIds.SequenceEqual([app.Uid!]),
+            "missing process-tree exclusion or mutation of the caller");
+        Check(WindowsAudioPlatform.RouteProblem(copy.Sources, true) == null, "safe exclusion blocked");
+        Check(WindowsAudioPlatform.RouteProblem(copy.Sources, false) != null, "legacy process recording");
+        app.Muted = true;
+        Check(WindowsAudioPlatform.Normalize(profile).Sources[2].ExcludeIds.Contains(app.Uid!),
+            "muted application leaked via the system route");
+        app.Muted = false;
+        Check(WindowsAudioPlatform.RouteProblem([app, other], true) == null, "independent apps blocked");
+        Check(WindowsAudioPlatform.RouteProblem([app, other, system], true) == AudioRoutes.Multiple,
+            "multiple process exclusions accepted");
+        Check(WindowsAudioPlatform.RouteProblem([app with { Redirect = true }], true) == AudioRoutes.Redirect,
+            "silent redirect fallback");
+        var monitor = mic with { OutputUids = ["phones"] };
+        Check(WindowsAudioPlatform.RouteProblem([monitor, system], true) == null, "own process exclusion");
+        Check(WindowsAudioPlatform.RouteProblem([monitor, system, app], true) == AudioRoutes.NoMonitoring,
+            "application exclusion and speaker feedback");
+        Check(WindowsAudioPlatform.RouteProblem([monitor, system], false) == AudioRoutes.NoMonitoring,
+            "legacy system feedback");
+        Check(CapturePlan.For(app, true) == new CapturePlan(false, false, true, null, app.Uid), "app target");
+        Check(CapturePlan.For(system, true) == new CapturePlan(false, true, true, null, null), "exclude Fari");
+        Check(CapturePlan.For(copy.Sources[2], true) == new CapturePlan(false, true, true, null, app.Uid),
+            "system changed to unfiltered capture");
+        Check(CapturePlan.For(system, false) == new CapturePlan(false, true, false, null, null), "legacy endpoint");
+        Check(CapturePlan.For(mic, true).EndpointUid == null &&
+            CapturePlan.For(RecorderSource.Mic("usb"), true).EndpointUid == "usb", "selected mic discarded");
+        Reject<PlatformNotSupportedException>(() => CapturePlan.For(app, false), "legacy app");
+        Reject<PlatformNotSupportedException>(() => CapturePlan.For(copy.Sources[2], false), "legacy exclusions");
+        Reject<NotSupportedException>(() => CapturePlan.For(system with { ExcludeIds = ["a", "b"] }, true), "two exclusions");
+        Reject<InvalidOperationException>(() => CapturePlan.For(app with { Uid = null }, true), "missing process");
+        Reject<InvalidOperationException>(() => CapturePlan.For(RecorderSource.Mic(""), true), "ambiguous microphone");
+
+        var cableIn = new AudioEndpoint("in", "CABLE Output (VB-Audio Virtual Cable)", true, true);
+        var cableOut = new AudioEndpoint("out", "CABLE Input (VB-Audio Virtual Cable)", false, true);
+        var headphones = new AudioEndpoint("phones", "Headphones");
+        var catalog = new AudioDevices([cableIn], [cableOut, headphones], [], true);
+        Check(WindowsAudioPlatform.RouteProblem([monitor], catalog) == null, "physical headset blocked");
+        Check(WindowsAudioPlatform.RouteProblem([mic with { OutputUids = ["out"] }], catalog) == AudioRoutes.Feedback,
+            "duplex cable feedback");
+        Check(!AudioRoutes.Loop(cableIn with { Name = "CABLE-A Output" }, cableOut with { Name = "CABLE-B Input" }),
+            "distinct virtual cables");
+        using (AudioRoutes.Reserve(new() { Input = cableIn }))
+        {
+            Reject<InvalidOperationException>(() => AudioRoutes.Reserve(new() { Output = cableOut }), "late cable loop");
+        }
+        using (AudioRoutes.Reserve(new() { System = true, ExcludedApp = app.Uid, ForbidPlayback = true }))
+        {
+            using var allowed = AudioRoutes.Reserve(new() { App = app.Uid });
+            Reject<InvalidOperationException>(() => AudioRoutes.Reserve(new() { App = other.Uid }), "unexcluded app");
+            Reject<InvalidOperationException>(() => AudioRoutes.Reserve(new() { Output = headphones }), "late playback");
+        }
+        using (AudioRoutes.Reserve(new() { Output = headphones }))
+        {
+            Reject<InvalidOperationException>(() => AudioRoutes.Reserve(new() { System = true, ForbidPlayback = true }),
+                "live player during legacy loopback");
+        }
+    }
+
+    private static void Applications()
+    {
+        var nodes = new Dictionary<int, AppNode>
+        {
+            [10] = new(10, 0, 100, @"C:\Calls\Call.exe", true),
+            [11] = new(11, 10, 101, @"C:\Calls\Helpers\Audio.exe", false),
+            [12] = new(12, 11, 102, @"C:\Web\msedgewebview2.exe", false),
+            [13] = new(13, 0, 103, @"C:\Other\Call.exe", true),
+            [14] = new(14, 0, 104, @"C:\Fari\Fari.exe", true),
+            [15] = new(15, 14, 105, @"C:\Fari\Sub.exe", false)
+        };
+        var sessions = new Dictionary<int, SessionUse>
+        {
+            [11] = SessionUse.Capture, [12] = SessionUse.Render, [13] = SessionUse.Render,
+            [14] = SessionUse.Render, [15] = SessionUse.Capture
+        };
+        var apps = AppTargets.Build(nodes, sessions, 14);
+        var root = AppTargets.Resolve(apps, nodes[10].Uid);
+        Check(apps.Count == 2 && root.App.Pid == 10 && root.App.Capturing && root.App.Rendering,
+            "independent call helpers or self leaked");
+        Check(!AppTargets.Resolve(apps, nodes[13].Uid).App.Capturing, "executable basename collision");
+        nodes[16] = nodes[10] with { Pid = 16, Birth = 500 };
+        apps = AppTargets.Build(nodes, sessions, 14);
+        string pinned = nodes[16].InstanceUid;
+        Check(AppTargets.Resolve(apps, pinned).Node.Pid == 16, "ambiguous instance");
+        Reject<InvalidOperationException>(() => AppTargets.Resolve(apps, nodes[10].Uid), "ambiguous shared executable");
+        nodes[16] = nodes[16] with { Birth = 600 };
+        apps = AppTargets.Build(nodes, sessions, 14);
+        Reject<InvalidOperationException>(() => AppTargets.Resolve(apps, pinned), "recycled PID");
+        nodes.Remove(16);
+        nodes[10] = nodes[10] with { Birth = 1000 };
+        apps = AppTargets.Build(nodes, sessions, 14);
+        Check(!AppTargets.Resolve(apps, root.App.Uid).App.Capturing, "stale parent identity");
+        Check(apps.Any(t => t.App.Pid == 11 && t.App.Capturing), "orphan session lost");
+    }
+
+    private static void ClockAndPcm()
+    {
+        var decoder = new CaptureDecoder(2);
+        nint ptr = Marshal.AllocCoTaskMem(1920);
+        try
+        {
+            var pcm = new short[960];
+            for (int i = 0; i < pcm.Length; i += 2) { pcm[i] = 4096; pcm[i + 1] = 12288; }
+            Marshal.Copy(pcm, 0, ptr, pcm.Length);
+            var first = decoder.Read(ptr, 480, 0, 10_000_000_000, 1000.012);
+            Check(first.Time == 1000 && first.Samples.All(s => s == 0.25f), "QPC or stereo downmix");
+            Array.Fill(pcm, short.MinValue);
+            Marshal.Copy(pcm, 0, ptr, pcm.Length);
+            var second = decoder.Read(ptr, 480, AudioClientBufferFlags.TimestampError, 1, 1000.025);
+            Check(Math.Abs(second.Time - 1000.01) < 1e-8 && second.Samples.All(s => s == -1), "jitter fallback");
+            Check(first.Samples.All(s => s == 0.25f), "prior packet mutated");
+            var quiet = decoder.Read(0, 480, AudioClientBufferFlags.Silent | AudioClientBufferFlags.DataDiscontinuity,
+                0, 1001.01);
+            Check(quiet.Samples.All(s => s == 0) && quiet.Time == 1001, "discontinuity hidden");
+            var mono = new CaptureDecoder(1).Read(ptr, 480, 0, 1, 1002.01);
+            Check(mono.Time == 1002 && mono.Samples.All(s => s == -1), "mono / implausible timestamp");
+            Reject<InvalidDataException>(() => decoder.Read(0, 1, 0, 0, 1000), "null PCM");
+            Reject<InvalidDataException>(() => decoder.Read(ptr, int.MaxValue, 0, 0, 1000), "oversized packet");
+        }
+        finally { Marshal.FreeCoTaskMem(ptr); }
+        var watch = new CaptureWatch(0);
+        Check(!watch.Stalled(100, false, false) && !watch.Stalled(101, true, false) &&
+              watch.Stalled(104, true, false), "idle vs broken tap");
+        watch.Received(105);
+        Check(!watch.Stalled(106, true, true) && watch.Stalled(109, true, true), "microphone watchdog");
+    }
+
+    private static async Task Output()
+    {
+        var ring = new OutputRing(4);
+        float[] values = [0.125f, -0.5f, 4, float.NaN, 0.25f];
+        Check(ring.Write(values) == 4 && ring.Write(values) == 0, "queue must be bounded");
+        Array.Clear(values);
+        float[] block = new float[4];
+        Check(ring.ReadStereo(block) == 2 && block.SequenceEqual([0.125f, 0.125f, -0.5f, -0.5f]),
+            "copied ownership / dual mono");
+        Check(ring.Write([0.75f]) == 1, "ring write after wrap");
+        block = new float[8];
+        Check(ring.ReadStereo(block) == 3 && block.SequenceEqual([1f, 1f, 0f, 0f, .75f, .75f, 0f, 0f]),
+            "ring wrap, nonfinite sample or underrun");
+        var test = new OutputRing(1024);
+        const int length = 200_000;
+        var input = Enumerable.Range(0, length).Select(i => (i % 1024) / 1024f).ToArray();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var producer = Task.Run(() =>
+        {
+            for (int index = 0; index < length;)
+            {
+                limit.Token.ThrowIfCancellationRequested();
+                int sent = test.Write(input.AsSpan(index, Math.Min(73, length - index)));
+                if (sent == 0) Thread.Yield();
+                index += sent;
+            }
+        });
+        var consumer = Task.Run(() =>
+        {
+            var output = new float[122];
+            for (int index = 0; index < length;)
+            {
+                limit.Token.ThrowIfCancellationRequested();
+                int frames = test.ReadStereo(output);
+                if (frames == 0) Thread.Yield();
+                for (int i = 0; i < frames; i++, index++)
+                    Check(output[i * 2] == input[index] && output[i * 2 + 1] == input[index], "ring ordering");
+            }
+        });
+        await Task.WhenAll(producer, consumer);
+    }
+
+    private static void NativeLayout()
+    {
+        Check(Marshal.SizeOf<ProcessAudioParams>() == 12, "activation params ABI");
+        Check(Marshal.SizeOf<ProcessAudioVariant>() == (IntPtr.Size == 8 ? 24 : 16) &&
+            (int)Marshal.OffsetOf<ProcessAudioVariant>(nameof(ProcessAudioVariant.Data)) == (IntPtr.Size == 8 ? 16 : 12),
+            "PROPVARIANT ABI");
+        var include = new ProcessAudioParams(1234, false);
+        var exclude = new ProcessAudioParams(4321, true);
+        Check(include.ActivationType == 1 && include.TargetPid == 1234 && include.LoopbackMode == 0 &&
+              exclude.TargetPid == 4321 && exclude.LoopbackMode == 1, "process loopback direction");
+        Reject<ArgumentOutOfRangeException>(() => new ProcessAudioParams(0, false), "zero PID");
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void WindowsApi()
+    {
+        nint dll = NativeLibrary.Load("mmdevapi.dll", typeof(AudioTests).Assembly, DllImportSearchPath.System32);
+        try { Check(NativeLibrary.TryGetExport(dll, "ActivateAudioInterfaceAsync", out _), "activation API missing"); }
+        finally { NativeLibrary.Free(dll); }
+
+        var callbackType = typeof(ProcessLoopback).GetNestedType("Completion", BindingFlags.NonPublic)!;
+        var handler = Activator.CreateInstance(callbackType, nonPublic: true)!;
+        nint unknown = Marshal.GetIUnknownForObject(handler);
+        try
+        {
+            foreach (var type in callbackType.GetInterfaces())
+            {
+                var iid = type.GUID;
+                int hr = Marshal.QueryInterface(unknown, in iid, out nint view);
+                Check(hr == 0 && view != 0, "COM callback unavailable: " + type.Name);
+                Marshal.Release(view);
+            }
+        }
+        finally { Marshal.Release(unknown); }
+
+        using var current = Process.GetCurrentProcess();
+        var identity = new AppNode(current.Id, 0, current.StartTime.ToUniversalTime().ToFileTimeUtc(),
+            Environment.ProcessPath!, true);
+        using var pin = WindowsProcessCatalog.Pin(identity);
+        WindowsProcessCatalog.VerifyAlive(pin);
+        Reject<InvalidOperationException>(() => WindowsProcessCatalog.Pin(identity with { Birth = 1 }), "reused current PID");
+    }
+}

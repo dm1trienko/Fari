@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Fari.Cli</AssemblyName>
+    <RootNamespace>Fari.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <ProjectReference Include="../Fari.Engine.csproj" />
+    <InternalsVisibleTo Include="Fari.Tests" />
+  </ItemGroup>
+</Project>

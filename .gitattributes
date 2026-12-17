@@ -1,0 +1,7 @@
+# Keep build inputs byte-stable when Git for Windows enables core.autocrlf.
+Windows/** text=auto eol=lf
+Windows/**/*.png binary
+Windows/**/*.ico binary
+# Keep upstream notices byte-for-byte, including original line endings and spacing.
+Windows/Packaging/Notices/*.txt -text -whitespace
+.github/workflows/windows.yml text eol=lf

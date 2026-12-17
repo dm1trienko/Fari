@@ -1,0 +1,204 @@
+[
+  {
+    "key": "writer1",
+    "group": "ru",
+    "text": "Сегодня мы проверяем локальную запись голоса. Первая фраза о музыке. Пауза. Вторая фраза про математику.",
+    "voice": "Milena",
+    "rate": 155,
+    "aiff": true
+  },
+  {
+    "key": "writer2",
+    "group": "ru",
+    "text": "Добрый день! Давайте проверим, насколько хорошо программа распознаёт русскую речь. Сейчас я говорю по-русски.",
+    "voice": "Milena",
+    "rate": 150,
+    "aiff": true
+  },
+  {
+    "key": "writer3",
+    "group": "ru",
+    "text": "В четверг в десять часов утра в Москве состоится встреча. На повестке два вопроса. Бюджет и планы на следующий месяц.",
+    "voice": "Milena",
+    "rate": 150,
+    "aiff": true
+  },
+  {
+    "key": "ru1",
+    "group": "ru",
+    "text": "Сегодня мы проверяем локальную запись голоса. Первая фраза о музыке. Пауза. Вторая фраза про математику.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru2",
+    "group": "ru",
+    "text": "Мы планируем поездку на поезде. Билеты на поезд покупаем завтра.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru3",
+    "group": "ru",
+    "text": "Раз два три. Слышно меня? Я подключил микрофон и надел наушники.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru4",
+    "group": "ru",
+    "text": "Марина, пожалуйста, отправь договор в пятницу утром. Сумму пока не согласовали.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru5",
+    "group": "ru",
+    "text": "Завтра в половине восьмого мы идем в кино. Билеты у меня.",
+    "voice": "Milena",
+    "rate": 145
+  },
+  {
+    "key": "ru6",
+    "group": "ru",
+    "text": "Значит, я думаю, что нам сначала надо закончить проверку, а потом уже решать.",
+    "voice": "Milena",
+    "rate": 207
+  },
+  {
+    "key": "ru7",
+    "group": "ru",
+    "text": "Нет, я не согласен. Давай пока ничего не будем менять.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru8",
+    "group": "ru",
+    "text": "Какая сегодня погода в Москве? Вчера весь день шел дождь.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru9",
+    "group": "ru",
+    "text": "Я записал интервью с преподавателем теоретической физики.",
+    "voice": "Milena",
+    "rate": 197
+  },
+  {
+    "key": "ru10",
+    "group": "ru",
+    "text": "Найди адрес электронной почты и пришли приглашение на встречу.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru11",
+    "group": "ru",
+    "text": "Заметка для себя. Купить молоко, хлеб и яблоки.",
+    "voice": "Milena"
+  },
+  {
+    "key": "ru12",
+    "group": "ru",
+    "text": "Мне нравится, когда можно быстро переключаться между русским и английским языками.",
+    "voice": "Milena"
+  },
+  {
+    "key": "en1",
+    "group": "en",
+    "text": "We are testing local voice recording. The first phrase is about music. The second phrase is about mathematics.",
+    "voice": "Samantha"
+  },
+  {
+    "key": "en2",
+    "group": "en",
+    "text": "The meeting starts tomorrow morning. We bought two tickets for the train.",
+    "voice": "Daniel"
+  },
+  {
+    "key": "en3",
+    "group": "en",
+    "text": "Please send me the project notes before Friday. We have not made a decision yet.",
+    "voice": "Samantha",
+    "rate": 152
+  },
+  {
+    "key": "en4",
+    "group": "en",
+    "text": "Can you hear me? I just plugged in my microphone and put on my headphones.",
+    "voice": "Daniel",
+    "rate": 203
+  },
+  {
+    "key": "en5",
+    "group": "en",
+    "text": "Actually I think we should finish testing before we change anything.",
+    "voice": "Samantha",
+    "rate": 211
+  },
+  {
+    "key": "en6",
+    "group": "en",
+    "text": "Good morning. Welcome to the recording studio.",
+    "voice": "Daniel"
+  },
+  {
+    "key": "en7",
+    "group": "en",
+    "text": "No, I did not agree to that. Please do not send the email.",
+    "voice": "Samantha"
+  },
+  {
+    "key": "en8",
+    "group": "en",
+    "text": "Can we move the meeting to Wednesday afternoon?",
+    "voice": "Daniel"
+  },
+  {
+    "key": "mix1",
+    "group": "mix",
+    "text": "Мы планируем поездку на поезде. Билеты на поезд покупаем завтра. The meeting starts tomorrow morning. We bought two tickets for the train.",
+    "parts": [
+      "ru2",
+      "en2"
+    ],
+    "pause": 0.85
+  },
+  {
+    "key": "mix2",
+    "group": "mix",
+    "text": "Good morning. Welcome to the recording studio. Какая сегодня погода в Москве? Вчера весь день шел дождь.",
+    "parts": [
+      "en6",
+      "ru8"
+    ],
+    "pause": 0.85
+  },
+  {
+    "key": "mix3",
+    "group": "mix",
+    "text": "Нет, я не согласен. Давай пока ничего не будем менять. No, I did not agree to that. Please do not send the email.",
+    "parts": [
+      "ru7",
+      "en7"
+    ],
+    "pause": 0.15
+  },
+  {
+    "key": "mix4",
+    "group": "mix",
+    "text": "Can you hear me? I just plugged in my microphone and put on my headphones. Раз два три. Слышно меня? Я подключил микрофон и надел наушники.",
+    "parts": [
+      "en4",
+      "ru3"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "uk1",
+    "group": "uk",
+    "text": "Привіт. Сьогодні ми перевіряємо запис голосу. Як мене чути?",
+    "voice": "Lesya"
+  },
+  {
+    "key": "uk2",
+    "group": "uk",
+    "text": "Завтра вранці їдемо до Києва. Квитки у мене.",
+    "voice": "Lesya"
+  }
+]

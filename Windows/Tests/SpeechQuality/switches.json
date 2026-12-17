@@ -1,0 +1,202 @@
+[
+  {
+    "key": "rufirst1",
+    "group": "switch",
+    "text": "Нет, я не согласен. Давай пока ничего не будем менять. No, I did not agree to that. Please do not send the email.",
+    "parts": [
+      "ru7",
+      "en7"
+    ],
+    "pause": 0
+  },
+  {
+    "key": "enfirst1",
+    "group": "switch",
+    "text": "No, I did not agree to that. Please do not send the email. Нет, я не согласен. Давай пока ничего не будем менять.",
+    "parts": [
+      "en7",
+      "ru7"
+    ],
+    "pause": 0
+  },
+  {
+    "key": "rufirst2",
+    "group": "switch",
+    "text": "Мы планируем поездку на поезде. Билеты на поезд покупаем завтра. The meeting starts tomorrow morning. We bought two tickets for the train.",
+    "parts": [
+      "ru2",
+      "en2"
+    ],
+    "pause": 0.1
+  },
+  {
+    "key": "enfirst2",
+    "group": "switch",
+    "text": "The meeting starts tomorrow morning. We bought two tickets for the train. Мы планируем поездку на поезде. Билеты на поезд покупаем завтра.",
+    "parts": [
+      "en2",
+      "ru2"
+    ],
+    "pause": 0.1
+  },
+  {
+    "key": "rufirst3",
+    "group": "switch",
+    "text": "Раз два три. Слышно меня? Я подключил микрофон и надел наушники. Can you hear me? I just plugged in my microphone and put on my headphones.",
+    "parts": [
+      "ru3",
+      "en4"
+    ],
+    "pause": 0.2
+  },
+  {
+    "key": "enfirst3",
+    "group": "switch",
+    "text": "Can you hear me? I just plugged in my microphone and put on my headphones. Раз два три. Слышно меня? Я подключил микрофон и надел наушники.",
+    "parts": [
+      "en4",
+      "ru3"
+    ],
+    "pause": 0.2
+  },
+  {
+    "key": "rufirst4",
+    "group": "switch",
+    "text": "Марина, пожалуйста, отправь договор в пятницу утром. Сумму пока не согласовали. Please send me the project notes before Friday. We have not made a decision yet.",
+    "parts": [
+      "ru4",
+      "en3"
+    ],
+    "pause": 0
+  },
+  {
+    "key": "enfirst4",
+    "group": "switch",
+    "text": "Please send me the project notes before Friday. We have not made a decision yet. Марина, пожалуйста, отправь договор в пятницу утром. Сумму пока не согласовали.",
+    "parts": [
+      "en3",
+      "ru4"
+    ],
+    "pause": 0
+  },
+  {
+    "key": "rufirst5",
+    "group": "switch",
+    "text": "Значит, я думаю, что нам сначала надо закончить проверку, а потом уже решать. Actually I think we should finish testing before we change anything.",
+    "parts": [
+      "ru6",
+      "en5"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "enfirst5",
+    "group": "switch",
+    "text": "Actually I think we should finish testing before we change anything. Значит, я думаю, что нам сначала надо закончить проверку, а потом уже решать.",
+    "parts": [
+      "en5",
+      "ru6"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "rufirst6",
+    "group": "switch",
+    "text": "Заметка для себя. Купить молоко, хлеб и яблоки. Good morning. Welcome to the recording studio.",
+    "parts": [
+      "ru11",
+      "en6"
+    ],
+    "pause": 0.1
+  },
+  {
+    "key": "enfirst6",
+    "group": "switch",
+    "text": "Good morning. Welcome to the recording studio. Заметка для себя. Купить молоко, хлеб и яблоки.",
+    "parts": [
+      "en6",
+      "ru11"
+    ],
+    "pause": 0.1
+  },
+  {
+    "key": "rufirst7",
+    "group": "switch",
+    "text": "Найди адрес электронной почты и пришли приглашение на встречу. Can we move the meeting to Wednesday afternoon?",
+    "parts": [
+      "ru10",
+      "en8"
+    ],
+    "pause": 0.15
+  },
+  {
+    "key": "enfirst7",
+    "group": "switch",
+    "text": "Can we move the meeting to Wednesday afternoon? Найди адрес электронной почты и пришли приглашение на встречу.",
+    "parts": [
+      "en8",
+      "ru10"
+    ],
+    "pause": 0.15
+  },
+  {
+    "key": "rufirst8",
+    "group": "switch",
+    "text": "Сегодня мы проверяем локальную запись голоса. Первая фраза о музыке. Пауза. Вторая фраза про математику. We are testing local voice recording. The first phrase is about music. The second phrase is about mathematics.",
+    "parts": [
+      "ru1",
+      "en1"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "enfirst8",
+    "group": "switch",
+    "text": "We are testing local voice recording. The first phrase is about music. The second phrase is about mathematics. Сегодня мы проверяем локальную запись голоса. Первая фраза о музыке. Пауза. Вторая фраза про математику.",
+    "parts": [
+      "en1",
+      "ru1"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "rufirst9",
+    "group": "switch",
+    "text": "Нет, я не согласен. Давай пока ничего не будем менять. Can you hear me? I just plugged in my microphone and put on my headphones.",
+    "parts": [
+      "ru7",
+      "en4"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "enfirst9",
+    "group": "switch",
+    "text": "Can you hear me? I just plugged in my microphone and put on my headphones. Нет, я не согласен. Давай пока ничего не будем менять.",
+    "parts": [
+      "en4",
+      "ru7"
+    ],
+    "pause": 0.05
+  },
+  {
+    "key": "rufirst10",
+    "group": "switch",
+    "text": "Какая сегодня погода в Москве? Вчера весь день шел дождь. No, I did not agree to that. Please do not send the email.",
+    "parts": [
+      "ru8",
+      "en7"
+    ],
+    "pause": 0.2
+  },
+  {
+    "key": "enfirst10",
+    "group": "switch",
+    "text": "No, I did not agree to that. Please do not send the email. Какая сегодня погода в Москве? Вчера весь день шел дождь.",
+    "parts": [
+      "en7",
+      "ru8"
+    ],
+    "pause": 0.2
+  }
+]
