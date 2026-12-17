@@ -39,7 +39,8 @@ internal interface IAudioAgileObject { }
 internal sealed class ProcessLoopbackAvailability(int build, Action<CancellationToken> activate,
     TimeSpan? timeout = null)
 {
-    private readonly Lazy<Task<bool>> probe = new(() => CheckAsync(activate, timeout ?? TimeSpan.FromSeconds(4)));
+    internal static readonly TimeSpan ActivationLimit = TimeSpan.FromSeconds(10);
+    private readonly Lazy<Task<bool>> probe = new(() => CheckAsync(activate, timeout ?? ActivationLimit));
 
     internal bool RequiresProbe => build is >= 19041 and < 20348;
 
@@ -53,24 +54,33 @@ internal sealed class ProcessLoopbackAvailability(int build, Action<Cancellation
         return probe.Value.WaitAsync(ct);
     }
 
-    internal static async Task<bool> CheckAsync(Action<CancellationToken> activate, TimeSpan limit)
+    internal static async Task<bool> CheckAsync(Action<CancellationToken> activate, TimeSpan limit,
+        Action<Exception>? reportFailure = null)
     {
         using var deadline = new CancellationTokenSource(limit);
         var ct = deadline.Token;
-        var worker = Task.Run(() =>
+        // Activation waits synchronously for a COM completion. Keep the pool
+        // available for that completion and the deadline even on a cold VM.
+        var worker = Task.Factory.StartNew<Exception?>(() =>
         {
             try
             {
                 ct.ThrowIfCancellationRequested();
                 activate(ct);
-                return !ct.IsCancellationRequested;
+                ct.ThrowIfCancellationRequested();
+                return null;
             }
-            catch (Exception) { return false; }
-        });
+            catch (Exception error) { return error; }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         // Bound discovery even if an OS call itself blocks. Late COM results
         // are still disposed by the worker and cannot enable a failed probe.
-        try { return await worker.WaitAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) { return false; }
+        Exception? failure;
+        try { failure = await worker.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException error) { failure = error; }
+        if (ct.IsCancellationRequested) failure = new TimeoutException();
+        if (failure == null) return true;
+        reportFailure?.Invoke(failure.GetBaseException());
+        return false;
     }
 }
 

@@ -116,17 +116,14 @@ public static partial class RecordingTests
             }
             return true;
         }, 0);
-        string info = string.Join(" ", lines).ReplaceLineEndings(" ");
+        string info = string.Join(" ", string.Join(" ", lines).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         Console.WriteLine($"VB-CABLE notification: {info}");
-        Check(info.Contains("loopback", StringComparison.OrdinalIgnoreCase), "unrecognized VB-CABLE message");
+        Check(info == "The change will take effect on next launch... You may reboot your computer.",
+            "unrecognized VB-CABLE message");
         const int Ok = 1, Cancel = 2, Yes = 6, No = 7;
         nint confirm = GetDlgItem(popup, Ok);
-        if (confirm == 0 && info.Contains("enable", StringComparison.OrdinalIgnoreCase) &&
-            !new[] { "reboot", "restart", "disable", "license", "reset" }
-                .Any(w => info.Contains(w, StringComparison.OrdinalIgnoreCase)))
-            confirm = GetDlgItem(popup, Yes);
-        else
-            Check(GetDlgItem(popup, Cancel) == 0 && GetDlgItem(popup, No) == 0, "ambiguous VB-CABLE notice");
+        Check(GetDlgItem(popup, Cancel) == 0 && GetDlgItem(popup, No) == 0 && GetDlgItem(popup, Yes) == 0,
+            "ambiguous VB-CABLE notice");
         Check(confirm != 0 && SendMessageTimeoutW(confirm, 0x00F5, 0, 0, 2, 2500, out _) != 0,
             "VB-CABLE notification was not acknowledged");
         panel.WaitForInputIdle(3000);

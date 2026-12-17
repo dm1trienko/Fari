@@ -49,8 +49,11 @@ try {
     foreach ($name in 'AudioEndpointBuilder','Audiosrv') {
         if ((Get-Service -Name $name).Status -ne 'Running') { Start-Service -Name $name }
     }
-    & .\devgen.exe /add /bus ROOT /hardwareid VBAudioVACWDM
+    $generated = & .\devgen.exe /add /bus ROOT /hardwareid VBAudioVACWDM
     if ($LASTEXITCODE -ne 0) { throw "Cannot create a test endpoint ($LASTEXITCODE)" }
+    Write-Output $generated
+    $instance = [regex]::Match(($generated -join ' '), 'ROOT\\DEVGEN\\\{[0-9A-Fa-f-]{36}\}').Value
+    if (!$instance) { throw 'Missing test cable instance ID.' }
     & "$env:SystemRoot\System32\pnputil.exe" /add-driver cable\vbMmeCable64_win10.inf /install
     if ($LASTEXITCODE -ne 0) { throw "Virtual cable not ready ($LASTEXITCODE)" }
 } finally {
@@ -66,6 +69,12 @@ try {
 if ($LASTEXITCODE -ne 0) { throw 'Expected only the verified virtual cable endpoints' }
 & "$env:GITHUB_WORKSPACE\.build\win\release\tests\Fari.Tests.exe" --configure-cable
 if ($LASTEXITCODE -ne 0) { throw 'Could not verify VB-CABLE loopback settings' }
+# The driver reads the loopback setting at start. Restart only the instance
+# DevGen just created, never the VM, a class of devices or a default device.
+& "$env:SystemRoot\System32\pnputil.exe" /restart-device $instance
+if ($LASTEXITCODE -ne 0) { throw "Cannot restart the test cable ($LASTEXITCODE)" }
+& "$env:GITHUB_WORKSPACE\.build\win\release\tests\Fari.Tests.exe" --inspect-cable
+if ($LASTEXITCODE -ne 0) { throw 'Failed to re-enumerate the verified virtual cable' }
 & "$env:GITHUB_WORKSPACE\.build\win\release\device\Fari.DeviceCheck.exe" --test-app
 if ($LASTEXITCODE -ne 0) { throw 'Independent application loopback signal missing' }
 $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'

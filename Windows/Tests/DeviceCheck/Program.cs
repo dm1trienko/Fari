@@ -74,7 +74,9 @@ internal static class Program
                 // Newer CI hosts normally skip the Windows 10 capability probe.
                 // Exercise its real MTA activation here, before starting the child.
                 if (!WindowsAudioPlatform.RequiresProcessLoopbackProbe &&
-                    !await ProcessLoopbackAvailability.CheckAsync(ProcessLoopback.Probe, TimeSpan.FromSeconds(4))
+                    !await ProcessLoopbackAvailability.CheckAsync(ProcessLoopback.Probe,
+                        ProcessLoopbackAvailability.ActivationLimit, error =>
+                            Console.Error.WriteLine($"activation_error={error.GetType().Name} hr=0x{error.HResult:X8}"))
                         .WaitAsync(limit.Token))
                 {
                     Console.Error.WriteLine("self_activation=FAIL measurement=NOT_MEASURED");

@@ -131,6 +131,15 @@ public static class AudioTests
         try { Check(!await stuck.GetAsync().WaitAsync(TimeSpan.FromSeconds(5)), "timed-out probe succeeded"); }
         finally { late.TrySetResult(); }
         Check(!await stuck.GetAsync() && !stuck.Confirmed, "late COM result enabled process capture");
+
+        Exception? reason = null;
+        Check(!await ProcessLoopbackAvailability.CheckAsync(
+            _ => throw new InvalidOperationException("wrapper", new COMException("denied", unchecked((int)0x80070005))),
+            TimeSpan.FromSeconds(5), e => reason = e) && reason is COMException { HResult: unchecked((int)0x80070005) },
+            "probe diagnostic lost the underlying HRESULT");
+        Check(!await ProcessLoopbackAvailability.CheckAsync(ct => ct.WaitHandle.WaitOne(),
+            TimeSpan.FromMilliseconds(50), e => reason = e) && reason is TimeoutException,
+            "probe timeout indistinguishable from an unavailable interface");
     }
 
     private static void Routes()
