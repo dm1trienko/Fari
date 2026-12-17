@@ -35,7 +35,7 @@ env:
 
 jobs:
   audio:
-    name: Verify two recorded tracks on a virtual cable
+    name: Verify WAV tracks and application isolation on a virtual cable
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/windows/'))
@@ -61,11 +61,11 @@ jobs:
             dotnet build $project -c Release --no-restore -warnaserror
             if ($LASTEXITCODE) { throw 'Build failed' }
           }
-      - name: Test process loopback and two WAV tracks with an isolated signed cable
+      - name: Check repeated recordings, process exclusion and the saved WAV files
         shell: pwsh
         run: |
           ./Windows/Tests/VirtualCable.ps1
-          'Three tones passed process capture and both saved tracks. This job uses a virtual device only.' >> $env:GITHUB_STEP_SUMMARY
+          'Verified two dual-track recordings and three-track application isolation around a bookmark. Virtual device only.' >> $env:GITHUB_STEP_SUMMARY
 
   media:
     name: FFmpeg for Windows

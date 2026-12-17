@@ -34,7 +34,7 @@ public static class Program
             }
             if (args is ["--test-cable"])
             {
-                Test("WASAPI two-source recording", RecordingTests.VirtualCable).GetAwaiter().GetResult();
+                Test("WASAPI multitrack recording", RecordingTests.VirtualCable).GetAwaiter().GetResult();
                 return 0;
             }
             if (args is ["--test-models", var portable, var russian, var formant, var dialogue])

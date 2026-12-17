@@ -166,6 +166,7 @@ internal static class ShellTests
                     Start=k*5,End=k*5+4,Text=line}).ToList();
                 first=r;
             }
+            if (i==1) r.Model="giga"; // completed an attempt without finding speech
             r.Finished=true;
             lib.Save(r);lib.Release(r.Id);
         }
@@ -236,6 +237,18 @@ internal static class ShellTests
             main.AcceptLaunch(example.Link(7.5));
             Shot(main,"history-compact");
             CheckBounds(main);
+            main.AcceptLaunch(alternate.Link(0));
+            Shot(main,"history-retry");
+            CheckBounds(main);
+            Check(Find<Button>(main,"recognize.open").IsEffectivelyEnabled &&
+                main.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.IsEffectivelyVisible && t.Text=="Речь не распознана"),
+                "A silent transcript looked like an unprocessed recording");
+            string originalModel=host.Model;
+            var picker=HistoryPage.RecordingModelPicker(["tiny","giga","gigaMultilingual"],"giga");
+            Check(picker.SelectedIndex==1 && picker.SelectedItem as string=="GigaAM v4","Wrong initial retry model");
+            picker.SelectedIndex=0;
+            Check(picker.SelectedItem as string=="tinyASR" && host.Model==originalModel,"Retry changed the default model");
+            main.AcceptLaunch(example.Link(7.5));
             Click(main,"detail.back");
             Shot(main,"history-list-compact");
             main.Width=1120;main.Height=735;

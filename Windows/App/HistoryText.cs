@@ -147,9 +147,13 @@ internal sealed partial class HistoryPage
             if (host.Job(s.Id)==null && s.Pending==null)
             {
                 var card=GridOf("*,Auto",space:12);
-                card.Put(Stack(5,Txt("Аудио сохранено",15,bold:true),
-                    Note("Выбери дорожки для расшифровки на этом компьютере.",13)));
-                var start=ActionButton("Расшифровать","recognize.open",()=>{},Symbol.Text,primary:true);
+                bool tried=!string.IsNullOrWhiteSpace(s.Model);
+                string hint=!tried ? "Выбери дорожки для расшифровки на этом компьютере."
+                    : host.AvailableModels.Any(m=>m!=s.Model)
+                        ? "Звук сохранен. Проверь дорожки или попробуй другую модель."
+                        : "Звук сохранен. Проверь, на каких дорожках слышно речь.";
+                card.Put(Stack(5,Txt(tried?"Речь не распознана":"Аудио сохранено",15,bold:true),Note(hint,13)));
+                var start=ActionButton(tried?"Повторить":"Расшифровать","recognize.open",()=>{},Symbol.Text,primary:true);
                 start.Click+=(_,_)=>RecognitionMenu(start,s);
                 start.IsEnabled=s.Tracks.Any(t=>t.Duration>0);
                 card.Put(start,1);
@@ -264,12 +268,24 @@ internal sealed partial class HistoryPage
         }
     }
 
+    internal static ComboBox RecordingModelPicker(string[] models,string current) =>
+        Identify(new ComboBox { ItemsSource=models.Select(SessionHost.ModelName).ToArray(),
+            SelectedIndex=Math.Max(0,Array.IndexOf(models,current)),HorizontalAlignment=HorizontalAlignment.Stretch },
+            "recognize.model","Модель для этой расшифровки");
+
     private void RecognitionMenu(Button anchor,RecorderSession s)
     {
         Ui.Menu(anchor,(p,close)=>
         {
             p.Children.Add(Txt("Расшифровка",16,bold:true));
-            p.Children.Add(Note(SessionHost.ModelName(host.Model)+"   ·   На этом компьютере"));
+            string[] models=host.AvailableModels.Count>0 ? [..host.AvailableModels] : [host.Model];
+            var picker=RecordingModelPicker(models,host.Model);
+            if (models.Length>1)
+            {
+                p.Children.Add(Note("Модель для этой расшифровки"));
+                p.Children.Add(picker);
+            }
+            else p.Children.Add(Note(SessionHost.ModelName(models[0])+"   ·   На этом компьютере"));
             var marks=new List<(RecorderTrack Track, CheckBox Box)>();
             var run=ActionButton("Расшифровать","recognize.start",()=>{},primary:true);
             run.HorizontalAlignment=HorizontalAlignment.Stretch;
@@ -296,7 +312,8 @@ internal sealed partial class HistoryPage
             run.Click+=(_,_)=>host.Guard(async ()=>
             {
                 var selectedTracks=marks.Where(x=>x.Box.IsChecked==true).Select(x=>x.Track.Id).ToHashSet();
-                var plan=new RecorderPreparation { Model=host.Model,SmartName=smart.IsChecked==true,
+                if (picker.SelectedIndex<0) return;
+                var plan=new RecorderPreparation { Model=models[picker.SelectedIndex],SmartName=smart.IsChecked==true,
                     Speakers=separate.IsChecked==true,Convert=s.Pending?.Convert==true };
                 close();
                 if (s.Phrases.Any(t=>selectedTracks.Contains(t.SourceId)) &&

@@ -1,7 +1,58 @@
-"""Coordinate the recorder and independent tone generator on an isolated Windows runner."""
+"""Coordinate the recorder and independent tone generators on a disposable Windows VM."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
+import uuid
+
+
+@contextmanager
+def child(args, **environment):
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, encoding="utf-8", errors="replace",
+                          env={**os.environ, **environment}) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                try:
+                    process.stdin.close()
+                except BrokenPipeError:
+                    pass
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+
+
+def send(process, command):
+    process.stdin.write(command + "\n")
+    process.stdin.flush()
+
+
+def wait_for(process, expected):
+    for line in process.stdout:
+        print(line.rstrip(), flush=True)
+        if line.strip() == expected:
+            return
+    raise RuntimeError(f"Child exited before {expected}")
+
+
+def record(capture, player, selected=None):
+    target = {"FARI_CABLE_TEST_PID": str(selected.pid)} if selected is not None else {}
+    with child([capture, "--test-cable"], **target) as recorder:
+        wait_for(recorder, "CABLE_READY")
+        if selected is not None:
+            send(selected, "PLAY")
+            wait_for(selected, "DONE")
+            send(recorder, "MARK")
+            wait_for(recorder, "MARKED")
+        subprocess.run([player, "--test-app"], timeout=45, check=True)
+        send(recorder, "STOP")
+        for line in recorder.stdout:
+            print(line.rstrip(), flush=True)
+        if recorder.wait(timeout=20):
+            raise RuntimeError("The recorded audio did not pass verification")
 
 
 def main():
@@ -12,33 +63,21 @@ def main():
     target = Path("bin/Release/net10.0")
     capture = tests / target / "Fari.Tests.exe"
     player = tests / "DeviceCheck" / target / "Fari.DeviceCheck.exe"
-    with subprocess.Popen([capture, "--test-cable"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, encoding="utf-8", errors="replace") as recorder:
-        try:
-            for line in recorder.stdout:
-                print(line.rstrip(), flush=True)
-                if line.strip() == "CABLE_READY":
-                    break
-            else:
-                raise RuntimeError("Two-track capture failed to start")
-            subprocess.run([player, "--test-app"], timeout=45, check=True)
-            recorder.stdin.write("STOP\n")
-            recorder.stdin.flush()
-            for line in recorder.stdout:
-                print(line.rstrip(), flush=True)
-            if recorder.wait(timeout=20):
-                raise RuntimeError("The recorded audio did not pass verification")
-        finally:
-            if recorder.poll() is None:
-                recorder.stdin.close()
-                try:
-                    recorder.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    recorder.kill()
-
-
-if __name__ == "__main__":
     # Verify both a fresh start and reopening the same endpoints. Both must pass.
     for iteration in (1, 2):
         print(f"Virtual cable recording {iteration}/2", flush=True)
-        main()
+        record(capture, player)
+
+    print("Three tracks with a selected application and a second independent renderer", flush=True)
+    nonce = uuid.uuid4().hex
+    with child([player, "--test-app", "--internal-render"], FARI_DEVICECHECK_PIPE=nonce) as selected:
+        send(selected, nonce)
+        wait_for(selected, "READY")
+        record(capture, player, selected)
+        selected.stdin.close()
+        if selected.wait(timeout=10):
+            raise RuntimeError("The selected renderer did not stop cleanly")
+
+
+if __name__ == "__main__":
+    main()
