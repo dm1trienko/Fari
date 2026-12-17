@@ -15,7 +15,7 @@ internal sealed class Tone : IAsyncDisposable
 
     private Tone(Process child) => this.child = child;
 
-    internal static async Task<Tone> Create(CancellationToken ct)
+    internal static async Task<Tone> Create(CancellationToken ct, bool idle = false)
     {
         ct.ThrowIfCancellationRequested();
         string exe = Environment.ProcessPath ?? throw new InvalidOperationException();
@@ -27,7 +27,7 @@ internal sealed class Tone : IAsyncDisposable
         // Same protocol for the self-contained exe, apphost and 'dotnet ...dll'.
         if (Path.GetFileName(exe).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
             info.ArgumentList.Add(Path.GetFullPath(Environment.GetCommandLineArgs()[0]));
-        info.ArgumentList.Add("--test-app");
+        info.ArgumentList.Add(idle ? "--test-session" : "--test-app");
         info.ArgumentList.Add(PrivateFlag);
         var key = Guid.NewGuid().ToString("N");
         info.Environment[Nonce] = key;
@@ -69,7 +69,7 @@ internal sealed class Tone : IAsyncDisposable
         }
     }
 
-    internal static async Task<int> RenderChild()
+    internal static async Task<int> RenderChild(bool idle)
     {
         string? key = Environment.GetEnvironmentVariable(Nonce);
         if (!Guid.TryParseExact(key, "N", out _) || !Console.IsInputRedirected || !Console.IsOutputRedirected)
@@ -79,6 +79,13 @@ internal sealed class Tone : IAsyncDisposable
         try
         {
             if (await Console.In.ReadLineAsync(ct) != key) return Program.Usage;
+            if (idle)
+            {
+                // Exercise process loopback on a machine without speakers.
+                // This child cannot create any playback or microphone stream.
+                Console.WriteLine("READY");
+                return await Console.In.ReadLineAsync(ct) is null ? Program.Success : Program.Usage;
+            }
             await using var output = await new WindowsAudioPlatform().StartOutputAsync("", _ => limit.Cancel(), ct);
             Console.WriteLine("READY");
             if (await Console.In.ReadLineAsync(ct) != "PLAY") return Program.Usage;

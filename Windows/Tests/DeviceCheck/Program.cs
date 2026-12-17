@@ -12,6 +12,8 @@ internal static class Program
         Fari.DeviceCheck [--test-app] [--test-microphone]
         No arguments       Device counts only. No audio, no real measurement.
         --self-test        Generated samples in memory, no devices or playback.
+        --test-session     Open a Windows process loopback session for an idle
+                           child, then close it. No playback or microphone.
         --test-app         Play three quiet tones on the default output and check
                            process loopback for this test's own child only.
         --test-microphone  Local console only. Speak into the default input for
@@ -31,9 +33,10 @@ internal static class Program
             Console.WriteLine($"self_test={(ok ? "PASS" : "FAIL")} measurement=NOT_MEASURED");
             return ok ? Success : Failure;
         }
-        if (OperatingSystem.IsWindows() && args is ["--test-app", Tone.PrivateFlag])
-            return await Tone.RenderChild();
-        if (args.Any(a => a is not ("--test-app" or "--test-microphone")) || args.Distinct().Count() != args.Length)
+        if (OperatingSystem.IsWindows() && args is ["--test-app" or "--test-session", Tone.PrivateFlag])
+            return await Tone.RenderChild(idle: args[0] == "--test-session");
+        bool session = args is ["--test-session"];
+        if (!session && (args.Any(a => a is not ("--test-app" or "--test-microphone")) || args.Distinct().Count() != args.Length))
         {
             Console.Error.WriteLine("Invalid arguments. Run with --help. measurement=NOT_MEASURED");
             return Usage;
@@ -47,7 +50,7 @@ internal static class Program
         if (!OperatingSystem.IsWindows())
         {
             NoInventory();
-            return app || mic ? Skip("windows_required") : Info();
+            return app || mic || session ? Skip("windows_required") : Info();
         }
         if (mic && (!Environment.UserInteractive || Console.IsInputRedirected || Ci("CI") || Ci("GITHUB_ACTIONS")))
             return Skip("local_console_required");
@@ -59,6 +62,18 @@ internal static class Program
         Console.CancelKeyPress += Stop;
         try
         {
+            if (session)
+            {
+                if (!WindowsAudioPlatform.ProcessLoopbackSupported) return Skip("process_loopback_unsupported");
+                await using var child = await Tone.Create(limit.Token, idle: true);
+                var probe = await ChildLoopback.Open(child, limit.Token);
+                await using (probe) await Task.Delay(750, limit.Token);
+                // Windows can return silence or no packets at all when the
+                // child never renders. Neither verifies a physical device.
+                var ok = probe.CleanStop && !probe.NonSilent;
+                Console.WriteLine($"loopback_session={(ok ? "PASS" : "FAIL")} frames={probe.Frames} measurement=NOT_MEASURED");
+                return ok ? Success : Failure;
+            }
             var platform = new WindowsAudioPlatform();
             AudioDevices devices;
             try { devices = await platform.DevicesAsync(limit.Token).WaitAsync(limit.Token); }

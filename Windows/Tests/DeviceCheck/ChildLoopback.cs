@@ -17,6 +17,8 @@ internal sealed class ChildLoopback : WasapiWorker
     internal bool SignalFound => detector.Match;
     internal long Frames => detector.Frames;
     internal bool Success => stopped && SignalFound;
+    internal bool CleanStop => stopped;
+    internal bool NonSilent { get; private set; }
 
     internal static async Task<ChildLoopback> Open(Tone child, CancellationToken ct)
     {
@@ -58,6 +60,9 @@ internal sealed class ChildLoopback : WasapiWorker
                     AudioPacket packet;
                     try { packet = decoder.Read(data, frames, status, qpc, AudioClock.Now); }
                     finally { capture.ReleaseBuffer(frames); }
+                    if (!NonSilent)
+                        foreach (float sample in packet.Samples)
+                            if (Math.Abs(sample) > .001f) { NonSilent = true; break; }
                     detector.Add(packet.Samples);
                     Array.Clear(packet.Samples);
                 }

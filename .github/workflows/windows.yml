@@ -87,25 +87,44 @@ jobs:
       - name: Build TinyASR and verify pinned weights
         run: python Windows/Packaging/TinyASR.py --output .build/win/resources --source .build/win/source/vendor/tinyasr
       - name: Restore locked dependencies, publish and exercise Windows binaries
+        id: publish
         shell: pwsh
         run: |
           $env:FARI_SPEECH_WAV = (Resolve-Path .build/win/fixture.wav).Path
           python Windows/Packaging/Build.py --test
-      - name: Check Windows audio API with a synthetic child process when available
-        shell: pwsh
-        run: |
-          & ./.build/win/release/device/Fari.DeviceCheck.exe --test-app
-          if ($LASTEXITCODE -eq 77) {
-            Write-Output '::notice::No suitable sound endpoint for the process test. Hardware was not verified.'
-            exit 0
-          }
-          exit $LASTEXITCODE
       - name: Fetch and verify portable NSIS
         run: python Windows/Packaging/NSIS.py
       - name: Build setup, portable, diagnostics and source archives
         run: python Windows/Packaging/Bundle.py --makensis .build/win/tools/nsis-3.13/makensis.exe --output dist/windows
       - name: Verify setup, start the GUI, check CLI and MCP, upgrade and uninstall
         run: python Windows/Packaging/Verify.py --runner-test --output dist/windows
+      - name: Start and stop an actual WASAPI session isolated to an idle child
+        if: "!cancelled() && steps.publish.outcome == 'success'"
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {
+            throw 'This audio service check requires a fresh GitHub-hosted runner.'
+          }
+          foreach ($name in 'AudioEndpointBuilder','Audiosrv') {
+            $service = Get-Service -Name $name
+            Write-Host "$name $($service.Status) ($($service.StartType))"
+            if ($service.StartType -eq 'Disabled') { Set-Service -Name $name -StartupType Manual }
+            if ($service.Status -ne 'Running') { Start-Service -Name $name }
+          }
+          & ./.build/win/release/device/Fari.DeviceCheck.exe --test-session
+          if ($LASTEXITCODE -ne 0) { throw "Process loopback session failed ($LASTEXITCODE)." }
+          'Process loopback activation, start and stop passed. No microphone was opened.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Detect a synthetic tone in process loopback when a render endpoint is available
+        shell: pwsh
+        run: |
+          & ./.build/win/release/device/Fari.DeviceCheck.exe --test-app
+          if ($LASTEXITCODE -eq 77) {
+            Write-Output '::notice::No suitable sound endpoint for the process test. Hardware was not verified.'
+            'Tone measurement skipped. No usable output device. Physical audio has not been verified.' >> $env:GITHUB_STEP_SUMMARY
+            exit 0
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Tone check failed ($LASTEXITCODE)." }
+          'Synthetic loopback tone detected. Physical audio has not been verified.' >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Fari-Windows-x64
