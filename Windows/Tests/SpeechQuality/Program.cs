@@ -10,7 +10,7 @@ if (args.Length < 2)
 {
     Console.Error.WriteLine("SpeechQuality <assets> <wav-directory> [--stress] [auto ru,en live ...]\n" +
                             "SpeechQuality <assets> --rhvoice <russian-48.wav> [russian-16.wav]\n" +
-                            "SpeechQuality <assets> --turns <turns-48.wav>");
+                            "SpeechQuality <assets> --turns <turns-48.wav> [formant-48.wav]");
     return 2;
 }
 
@@ -22,7 +22,7 @@ if (args[1] is "--rhvoice" or "--turns")
     if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FARI_ARCH") is { } target &&
         !string.Equals(target, RuntimeInformation.ProcessArchitecture.ToString(), StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException($"Expected a {target} speech test process.");
-    if (args[1] == "--turns" && args.Length == 3) await TestTurns(assets, args[2]);
+    if (args[1] == "--turns" && args.Length is 3 or 4) await TestTurns(assets, args[2], args.ElementAtOrDefault(3));
     else if (args[1] == "--rhvoice" && args.Length is 3 or 4) await TestShortEnding(assets, args[2..]);
     else return 2;
     return 0;
@@ -119,7 +119,7 @@ static async Task TestShortEnding(string assets, string[] paths)
 
 // The same two turns repeat three times. A language switch used to erase
 // the second Russian turn. Check the original clock as well as the words.
-static async Task TestTurns(string assets, string path)
+static async Task TestTurns(string assets, string path, string? formant)
 {
     using var speech = new SpeechService(assets, Path.Combine(assets, "unused-models")) { Language = "ru,en" };
     var pcm = ReadFixture(path);
@@ -151,6 +151,18 @@ static async Task TestTurns(string assets, string path)
     if (!Markers(live).SequenceEqual(expected) || live != stream.Finish())
         throw new InvalidDataException($"Missing or repeated streaming turn: {live}");
     Console.WriteLine("PASS six alternating Russian and English turns, original timestamps and streaming.");
+
+    // The package test checks this voice from a file. Here the first short
+    // sound has no full decode yet. Its pause must not wipe live context.
+    if (formant == null) return;
+    using var difficult = speech.OpenStream();
+    var sample = ReadFixture(formant);
+    for (int i = 0; i < sample.Length; i += 960)
+        difficult.Push(sample.AsSpan(i, Math.Min(sample.Length - i, 960)));
+    string words = difficult.Finish();
+    if (words.Count(ch => ch is >= 'А' and <= 'я') < 8 || difficult.Finish() != words)
+        throw new InvalidDataException("A pause before the first full decode erased the streaming context.");
+    Console.WriteLine("PASS streaming context across pauses before the first full decode.");
 }
 
 // Only generated 48 kHz mono PCM16 clips are accepted.

@@ -85,7 +85,7 @@ jobs:
         run: ./.build/win/release/quality/SpeechQuality.exe .build/win/resources --rhvoice .build/win/russian.wav .build/win/russian-16.wav
       - name: Preserve all six Russian and English turns across pauses in files and dictation
         if: "!cancelled() && steps.build_audio.outcome == 'success'"
-        run: ./.build/win/release/quality/SpeechQuality.exe .build/win/resources --turns .build/win/turns.wav
+        run: ./.build/win/release/quality/SpeechQuality.exe .build/win/resources --turns .build/win/turns.wav .build/win/formant.wav
 
   media:
     name: FFmpeg for Windows (${{ matrix.arch }})

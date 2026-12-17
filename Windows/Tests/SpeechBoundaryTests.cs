@@ -27,6 +27,27 @@ internal static class SpeechBoundaryTests
     private static void CheckPauses()
     {
         const int window = 160, pause = 32 * window;
+        var empty = JsonSerializer.SerializeToElement(Array.Empty<string>());
+        var tentative = Words("Не завершено", .4);
+        var held = new TinyBoundary("ru");
+        held.Partial(empty, tentative);
+        Check(!held.CanEndTurn, "A streaming guess cannot end a turn.");
+        var early = new float[2 * window + pause];
+        early.AsSpan(0, window).Fill(.02f);
+        early.AsSpan(window + pause).Fill(.02f);
+        int next = held.FindTurn(early);
+        Check(next == window + pause && held.FindTurn(early.AsSpan(next)) == -1,
+            "An unconfirmed onset was processed twice.");
+        held.Partial(tentative);
+        Check(held.CanEndTurn, "A full pass should permit a turn boundary.");
+        held.Partial(empty);
+        Check(!held.CanEndTurn, "A retracted preview cannot end a turn.");
+        held.Commit(tentative, (_, _) => null);
+        held.Partial(empty);
+        Check(held.CanEndTurn, "A final transcript must survive an empty preview.");
+        held.Reset([]);
+        Check(!held.CanEndTurn, "Previous turn counted as a new speech result.");
+
         // The first 200 ms lead-in straddles the 16 s history wrap. The
         // shorter gap between the next two signals must not start a turn.
         const int first = 16 * 16000 + 800, second = first + window + pause + 32000;

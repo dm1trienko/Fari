@@ -141,6 +141,8 @@ internal sealed unsafe class TinySession : IDisposable
         while (boundary != null && (count = boundary.FindTurn(pcm)) >= 0)
         {
             Feed(pcm[..count]);
+            pcm = pcm[count..];
+            if (!boundary.CanEndTurn) continue;
             FinishSegment();
             freeSession(session);
             session = 0;
@@ -149,7 +151,6 @@ internal sealed unsafe class TinySession : IDisposable
             pending.Clear();
             if (captureText) Text = committed.ToString();
             StartSegment();
-            pcm = pcm[count..];
         }
         Feed(pcm);
     }

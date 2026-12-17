@@ -22,8 +22,20 @@ internal sealed class TinyBoundary
     private string language;
     private int windowFrames, quietWindows = -1;
     private double energy;
+    private bool decoded;
 
     internal TinyBoundary(string language) => this.language = initialLanguage = language;
+
+    // The streaming tail alone can disappear on a full pass. Do not discard
+    // the decoder's acoustic context until it has decoded words in full.
+    internal bool CanEndTurn => lastEnd > 0 || decoded;
+
+    private void ResetPause()
+    {
+        windowFrames = 0;
+        quietWindows = -1;
+        energy = 0;
+    }
 
     // At 16 kHz, 32 quiet windows match tinyASR's 320 ms pause. Measure
     // continuous 10 ms windows across packets. Ignore initial silence and
@@ -35,7 +47,11 @@ internal sealed class TinyBoundary
         for (int i = 0; i < samples.Length; i++)
         {
             double sample = samples[i];
-            if (quietWindows == pause && Math.Abs(sample) > floor) return i;
+            if (quietWindows == pause && Math.Abs(sample) > floor)
+            {
+                ResetPause();
+                return i;
+            }
             energy += sample * sample;
             if (++windowFrames < window) continue;
             if (energy > floor * floor * window) quietWindows = 0;
@@ -50,9 +66,8 @@ internal sealed class TinyBoundary
     {
         CopyHistory(position - lead.Length, lead);
         Clear();
-        windowFrames = 0;
-        quietWindows = -1;
-        energy = 0;
+        ResetPause();
+        decoded = false;
         position = 0;
         language = initialLanguage;
         lastEnd = 0;
@@ -99,6 +114,7 @@ internal sealed class TinyBoundary
 
     internal void Partial(JsonElement words, JsonElement tail = default)
     {
+        decoded = words.GetArrayLength() > 0;
         // Only complete full-context sentences can indicate a missing prefix.
         // A growing stream tail is evidence for a separate final audio check.
         var prior = ending;
