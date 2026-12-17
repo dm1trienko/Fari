@@ -40,9 +40,9 @@ try {
 
     # VB-CABLE is an independent test fixture, downloaded from the author.
     # No trust-store, volume or signature policy changes.
-    $cable = 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip'
+    $cable = 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip'
     Invoke-WebRequest -Uri $cable -OutFile cable.zip -MaximumRetryCount 2 -RetryIntervalSec 4
-    Assert-TestDigest 'cable.zip' 'bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90'
+    Assert-TestDigest 'cable.zip' 'b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb'
     Expand-Archive -LiteralPath cable.zip -DestinationPath cable
     Assert-TestPublisher 'cable\vbaudio_cable64_win10.cat' 'CN=Microsoft Windows Hardware Compatibility Publisher'
     foreach ($name in 'AudioEndpointBuilder','Audiosrv') {

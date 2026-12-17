@@ -57,10 +57,8 @@ internal static class StudioFlyouts
 
     internal static void Sources(Control anchor, StudioSession session, Guid? replaceMic = null)
     {
-        var search = Identify(new TextBox
-        {
-            Watermark = replaceMic.HasValue ? "Микрофон" : "Микрофон или приложение"
-        }, "studio.source.search", "Поиск источника");
+        var search = Identify(new TextBox(), "studio.source.search", "Поиск источника");
+        var hint = Note("");
         var options = Stack(1);
         var scroll = Scroll(options);
         scroll.MaxHeight = 282;
@@ -70,6 +68,12 @@ internal static class StudioFlyouts
             options.Children.Clear();
             var devices = session.Host.Devices;
             var current = session.Profile;
+            search.Watermark = replaceMic.HasValue ? "Микрофон"
+                : devices.ProcessLoopback ? "Микрофон или приложение" : "Микрофон или звук компьютера";
+            hint.Text = replaceMic.HasValue ? "Выключение микрофона в звонке не выключает его в Fari."
+                : devices.ProcessLoopback
+                    ? "Браузер может передавать звук нескольких вкладок. Микрофон Fari работает независимо от звонка."
+                    : StudioRouting.RequiresApps;
             void Add(RecorderSource input)
             {
                 if (!input.Name.Contains(search.Text?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)) return;
@@ -103,9 +107,9 @@ internal static class StudioFlyouts
             if (!replaceMic.HasValue)
             {
                 Add(RecorderSource.System);
-                if (!devices.ProcessLoopback) options.Children.Add(Note(StudioRouting.RequiresApps));
-                else foreach (var app in devices.Applications.DistinctBy(a => a.Uid, StringComparer.OrdinalIgnoreCase))
-                    Add(RecorderSource.App(app.Uid, app.Name));
+                if (devices.ProcessLoopback)
+                    foreach (var app in devices.Applications.DistinctBy(a => a.Uid, StringComparer.OrdinalIgnoreCase))
+                        Add(RecorderSource.App(app.Uid, app.Name));
             }
             if (options.Children.Count == 0) options.Children.Add(Note("Нет подходящих источников"));
             scroll.Offset = default;
@@ -119,9 +123,7 @@ internal static class StudioFlyouts
         var header = GridOf("*,32", space: 6);
         header.Put(search);
         header.Put(refresh, 1);
-        var content = Stack(10, header, scroll, Note(replaceMic.HasValue
-            ? "Выключение микрофона в звонке не выключает его в Fari."
-            : "Браузер может передавать звук нескольких вкладок. Микрофон Fari работает независимо от звонка."));
+        var content = Stack(10, header, scroll, hint);
         if (replaceMic is Guid id)
         {
             content.Children.Add(Rule());

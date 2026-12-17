@@ -3,6 +3,7 @@
 
 python Windows/Packaging/TinyASR.py --output .build/win/publish --source .build/win/source/vendor/tinyasr
 Set FARI_ARCH=x86 for the 32-bit SSE2 build. Windows defaults to x64.
+Add --test-kernel for i686 kernel tests on Windows or set FARI_TEST_WINE on macOS.
 On Apple Silicon, --mac-native builds the same C ABI for managed integration tests.
 """
 from __future__ import annotations
@@ -136,7 +137,8 @@ def verify_dll(llvm: Path, path: Path, arch: str) -> None:
             raise RuntimeError(f"Unexpected runtime dependency {name}")
 
 
-def build(stage: Path, output: Path, native: bool, source: Path | None, arch: str) -> None:
+def build(stage: Path, output: Path, native: bool, source: Path | None, arch: str,
+          test_kernel: bool = False) -> None:
     host = "x86_64-pc-windows-msvc" if SUFFIX else MAC
     target = MAC if native else WINDOWS[arch]
     x86 = not native and arch == "x86"
@@ -151,14 +153,22 @@ def build(stage: Path, output: Path, native: bool, source: Path | None, arch: st
     sources(src)
     if source:
         shutil.copytree(src, source, dirs_exist_ok=True)
+    if x86:
+        # Keep the original vendor files verifiable in the source archive.
+        # Only the temporary compiler input uses the i686 kernel.
+        if __package__:
+            from . import TinyX86
+        else:
+            import TinyX86
+        TinyX86.prepare(src)
     output.mkdir(parents=True, exist_ok=True)
     licenses = output / "licenses"
     licenses.mkdir(exist_ok=True)
     resources = output / "Speech"
     resources.mkdir(exist_ok=True)
     env = os.environ.copy()
-    # The pinned crate is dependency-free. rustc builds its original source as
-    # a cdylib, without patching Cargo.toml or modifying the Mac vendor tree.
+    # The pinned crate is dependency-free. Build it as a cdylib without
+    # patching Cargo.toml or modifying the Mac vendor tree.
     flags = ["--edition=2024", "--crate-name=tinyasr", "--crate-type=cdylib", "--cfg", 'feature="c-api"',
              "--cfg", 'feature="std"', "-C", "opt-level=3", "-C", "lto=thin", "-C", "codegen-units=1",
              "-C", "panic=abort", "--target", target, "--sysroot", str(sysroot)]
@@ -187,6 +197,8 @@ def build(stage: Path, output: Path, native: bool, source: Path | None, arch: st
     subprocess.run([str(compiler), *flags, "-o", str(binary), "src/lib.rs"], cwd=src, env=env, check=True)
     if not native:
         verify_dll(llvm, binary, arch)
+    if x86 and test_kernel:
+        TinyX86.test_kernel(src, compiler, flags, env)
     if not native and not x86:
         # Keep the generic x64 binary intact. Select no machine-specific
         # instruction other than AVX2 and its prerequisites. Avoid native
@@ -228,6 +240,10 @@ def build(stage: Path, output: Path, native: bool, source: Path | None, arch: st
         "Voice activity detection: Silero VAD (MIT). See accompanying notices.\n"
         f"Rust {RUST}, LLVM-MinGW {LLVM}, mingw-w64 {MINGW}.\n"
         "Source distribution: vendor/tinyasr and Windows/Packaging/TinyASR.py in the Fari source archive.\n")
+    if x86:
+        notice_text += (
+            "Fari modified src/kernels.rs on 2026-12-17 for i686 SSE2 (GPL-3.0-or-later).\n"
+            "The complete modification is in Windows/Packaging/TinyX86.py in the source archive.\n")
     (licenses / "TinyASR-NOTICE.txt").write_bytes(notice_text.encode("utf-8"))
     print(f"{binary.name}: {digest(binary)} ({target})")
 
@@ -237,6 +253,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source", type=Path, help="copy the pinned engine source and compressed models here")
     parser.add_argument("--mac-native", action="store_true", help="native Apple Silicon integration tests only")
+    parser.add_argument("--test-kernel", action="store_true", help="run the i686 kernel tests before packaging")
     args = parser.parse_args()
     mac = platform.system() == "Darwin" and platform.machine() == "arm64"
     if not mac and (args.mac_native or not SUFFIX or platform.machine().lower() not in ("amd64", "x86_64")):
@@ -244,9 +261,14 @@ def main():
     arch = "x64" if args.mac_native else os.environ.get("FARI_ARCH", "x64").strip().lower()
     if arch not in WINDOWS:
         parser.error("FARI_ARCH must be x64 or x86")
+    if args.test_kernel and arch != "x86":
+        parser.error("--test-kernel requires the FARI_ARCH=x86 Windows target")
+    if args.test_kernel and mac and not os.environ.get("FARI_TEST_WINE"):
+        parser.error("Set FARI_TEST_WINE to the Wine executable for --test-kernel on macOS")
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="stage-", dir=WORK) as tmp:
-        build(Path(tmp), args.output.resolve(), args.mac_native, args.source.resolve() if args.source else None, arch)
+        build(Path(tmp), args.output.resolve(), args.mac_native, args.source.resolve() if args.source else None,
+              arch, args.test_kernel)
 
 
 if __name__ == "__main__":

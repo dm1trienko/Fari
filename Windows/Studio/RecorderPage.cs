@@ -65,7 +65,7 @@ public sealed partial class RecorderPage : UserControl
         _compact = Bounds.Height < 550;
         _roomy = Bounds.Width >= 1330 && Bounds.Height >= 660;
         string key = $"{_host.VirtualMicActive}/{_wide}/{_compact}/{_roomy}/{Profile.Mode}/{Profile.Name}/{Phase}/{Profile.FolderId}/" +
-            $"{Profile.Quality}/{Profile.AutoTranscribe}/{Status.Bookmarks.Count}/" +
+            $"{Profile.Quality}/{Profile.AutoTranscribe}/{Status.Bookmarks.Count}/{_host.Devices.ProcessLoopback}/" +
             (_host.VirtualMicActive ? string.Join(',', _host.Devices.Outputs.Concat(_host.Devices.Inputs)
                 .Select(d => (d.Uid, d.Name, d.IsVirtual))) : "") +
             string.Join(',', Profile.Sources.Select(s => s.Id)) + "/" +
@@ -256,12 +256,15 @@ public sealed partial class RecorderPage : UserControl
             _tracks[input.Id] = strip;
             list.Children.Add(strip);
         }
+        bool apps = _host.Devices.ProcessLoopback;
         if (Profile.Sources.Count == 0)
-            list.Children.Add(Note("Выбери микрофон, приложение или звук компьютера."));
+            list.Children.Add(Note(apps ? "Выбери микрофон, приложение или звук компьютера."
+                : "Выбери микрофон или звук компьютера."));
         else if (Profile.Mode == RecorderMode.Conversation && Profile.Sources.All(s => s.Kind == RecorderSourceKind.Microphone))
         {
-            var missing = PopupButton("Выбрать приложение разговора", "fari.record.chooseApp",
-                b => StudioFlyouts.Sources(b, _session), Symbol.App, Palette.Accent);
+            var missing = PopupButton(apps ? "Выбрать приложение разговора" : "Выбрать звук компьютера",
+                "fari.record.chooseApp", b => StudioFlyouts.Sources(b, _session),
+                apps ? Symbol.App : Symbol.Speaker, Palette.Accent);
             missing.HorizontalAlignment = HorizontalAlignment.Center;
             list.Children.Add(missing);
         }

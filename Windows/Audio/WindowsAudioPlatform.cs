@@ -9,8 +9,17 @@ namespace Fari;
 public sealed class WindowsAudioPlatform : IAudioPlatform
 {
     internal static readonly StringComparer Uids = StringComparer.OrdinalIgnoreCase;
-    public static bool ProcessLoopbackSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
-    internal bool ProcessLoopback { get; }
+    private static readonly ProcessLoopbackAvailability Availability = OperatingSystem.IsWindowsVersionAtLeast(10)
+        ? new(Environment.OSVersion.Version.Build, Fari.ProcessLoopback.Probe)
+        : new(0, _ => { });
+    private readonly bool disableProcessLoopback;
+
+    // On Windows 10 builds below the documented API floor, this is true
+    // only after successful async discovery. A synchronous read never probes.
+    public static bool ProcessLoopbackSupported => Availability.Confirmed;
+    internal static bool RequiresProcessLoopbackProbe => Availability.RequiresProbe;
+    internal static Task<bool> CheckProcessLoopbackAsync(CancellationToken ct = default) => Availability.GetAsync(ct);
+    internal bool ProcessLoopback => !disableProcessLoopback && ProcessLoopbackSupported;
     internal bool LoopbackEvents { get; }
 
     public WindowsAudioPlatform() : this(disableProcessLoopback: false) { }
@@ -19,7 +28,7 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
     // Never enable an API that the OS itself does not support.
     internal WindowsAudioPlatform(bool disableProcessLoopback, bool disableLoopbackEvents = false)
     {
-        ProcessLoopback = !disableProcessLoopback && ProcessLoopbackSupported;
+        this.disableProcessLoopback = disableProcessLoopback;
         LoopbackEvents = !disableLoopbackEvents && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063);
     }
 
@@ -79,8 +88,13 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
         return null;
     }
 
-    public Task<AudioDevices> DevicesAsync(CancellationToken ct = default) =>
-        Task.Run(() => OperatingSystem.IsWindows() ? WindowsAudioCatalog.Devices(ProcessLoopback, ct) : AudioDevices.Empty, ct);
+    public async Task<AudioDevices> DevicesAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        bool processes = !disableProcessLoopback && await CheckProcessLoopbackAsync(ct).ConfigureAwait(false);
+        return await Task.Run(() => OperatingSystem.IsWindows()
+            ? WindowsAudioCatalog.Devices(processes, ct) : AudioDevices.Empty, ct).ConfigureAwait(false);
+    }
 
     public async Task<IAsyncDisposable> StartInputAsync(RecorderSource source, Action<AudioPacket> receive,
         Action<string> failed, CancellationToken ct = default)
@@ -92,9 +106,11 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
         var copy = source.DeepCopy();
         if (copy.Muted) throw new InvalidOperationException("Сначала включи источник.");
         if (copy.Redirect) throw new NotSupportedException(AudioRoutes.Redirect);
-        if (RouteProblem([copy with { Record = true }], ProcessLoopback) is { } problem)
+        bool processes = !disableProcessLoopback && copy.Kind != RecorderSourceKind.Microphone &&
+            await CheckProcessLoopbackAsync(ct).ConfigureAwait(false);
+        if (RouteProblem([copy with { Record = true }], processes) is { } problem)
             throw new NotSupportedException(problem);
-        var plan = CapturePlan.For(copy, ProcessLoopback);
+        var plan = CapturePlan.For(copy, processes);
         return await WasapiInput.Start(plan, plan.Timing(LoopbackEvents), receive, failed, ct).ConfigureAwait(false);
     }
 
@@ -125,7 +141,8 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
 internal static class AudioRoutes
 {
     public const string SelectApp = "Выбери запущенное приложение для отдельной дорожки.";
-    public const string OldSystem = "Для отдельной записи приложения нужна Windows со сборкой 20348 или новее.";
+    public const string OldSystem = "Windows не позволяет записать приложение отдельно. " +
+        "Проверь обновления Windows или выбери «Звук компьютера» для записи общего звука.";
     public const string Multiple = "Windows может исключить из звука компьютера только одно приложение. Убери системную дорожку или оставь одно приложение.";
     public const string NoMonitoring = "Воспроизведение Fari попадет в системную дорожку. Отключи прослушивание и плеер или убери звук компьютера.";
     public const string Feedback = "Один виртуальный кабель нельзя одновременно использовать для входа и выхода.";

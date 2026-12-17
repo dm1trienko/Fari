@@ -26,6 +26,7 @@ public static class AudioTests
     {
         Routes();
         CaptureModes();
+        await ProcessAvailability();
         Applications();
         ClockAndPcm();
         PacketTiming();
@@ -62,7 +63,7 @@ public static class AudioTests
         var current = new WindowsAudioPlatform();
         Check(!old.ProcessLoopback && !old.LoopbackEvents && !endpointOnly.ProcessLoopback &&
             endpointOnly.LoopbackEvents == current.LoopbackEvents &&
-            current.ProcessLoopback == OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) &&
+            current.ProcessLoopback == WindowsAudioPlatform.ProcessLoopbackSupported &&
             current.LoopbackEvents == OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063),
             "capture overrides changed system capabilities");
 
@@ -78,6 +79,58 @@ public static class AudioTests
         Check(mic.EventDriven && mic.BufferDuration == 0 && !mic.Flags.HasFlag(AudioClientStreamFlags.Loopback),
             "microphone capture must still use events on older systems");
         Check(CapturePlan.For(RecorderSource.System, true).Timing(true) == modern, "process loopback events");
+    }
+
+    private static async Task ProcessAvailability()
+    {
+        foreach (int build in new[] { 0, 14393, 19040, 19041, 19045, 20347, 20348, 26100 })
+        {
+            int calls = 0;
+            var support = new ProcessLoopbackAvailability(build, _ => Interlocked.Increment(ref calls));
+            Check(support.RequiresProbe == (build is >= 19041 and < 20348) &&
+                support.Confirmed == (build >= 20348) && calls == 0, "blocking construction or unconfirmed API");
+            Check(await support.GetAsync() == (build >= 19041) && support.Confirmed == (build >= 19041),
+                $"unsupported loopback decision for {build}");
+            _ = await support.GetAsync();
+            Check(calls == (build is >= 19041 and < 20348 ? 1 : 0), $"wrong probe count for {build}");
+        }
+
+        int failures = 0;
+        var denied = new ProcessLoopbackAvailability(19045, _ =>
+        {
+            Interlocked.Increment(ref failures);
+            throw new COMException("unavailable");
+        });
+        Check(!await denied.GetAsync() && !await denied.GetAsync() && !denied.Confirmed && failures == 1,
+            "failed activation enabled capture or was retried");
+        var app = RecorderSource.App(@"exe:C:\Calls\Call.exe", "Call");
+        var exclude = RecorderSource.System with { ExcludeIds = [app.Uid!] };
+        Check(WindowsAudioPlatform.RouteProblem([app], denied.Confirmed) == AudioRoutes.OldSystem &&
+            WindowsAudioPlatform.RouteProblem([exclude], denied.Confirmed) == AudioRoutes.OldSystem,
+            "failed activation widened a private selection to all system audio");
+
+        int workers = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new ProcessLoopbackAvailability(19041, ct =>
+        {
+            Interlocked.Increment(ref workers);
+            release.Task.Wait(ct);
+        });
+        using var cancel = new CancellationTokenSource();
+        var first = pending.GetAsync(cancel.Token);
+        var second = pending.GetAsync();
+        cancel.Cancel();
+        try { await first; Check(false, "discovery ignored caller cancellation"); }
+        catch (OperationCanceledException) { }
+        finally { release.TrySetResult(); }
+        Check(await second && pending.Confirmed && workers == 1, "cancellation poisoned shared discovery");
+
+        // Model a native call that returns successfully only after its deadline.
+        var late = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stuck = new ProcessLoopbackAvailability(19041, _ => late.Task.Wait(), TimeSpan.FromMilliseconds(50));
+        try { Check(!await stuck.GetAsync().WaitAsync(TimeSpan.FromSeconds(5)), "timed-out probe succeeded"); }
+        finally { late.TrySetResult(); }
+        Check(!await stuck.GetAsync() && !stuck.Confirmed, "late COM result enabled process capture");
     }
 
     private static void Routes()

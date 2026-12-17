@@ -158,7 +158,7 @@ internal sealed class SourceCheckWindow : Window
                 profile.Mode==RecorderMode.Conversation && selected.All(s=>s.Kind!=RecorderSourceKind.Microphone)
                     ? "Для разговора включи запись микрофона." :
                 profile.Mode==RecorderMode.Conversation && selected.All(s=>s.Kind==RecorderSourceKind.Microphone)
-                    ? "Для разговора добавь приложение или звук компьютера." :
+                    ? StudioRouting.MissingConversationSource(host.Devices) :
                 heard==selected.Length ? "На всех включенных дорожках был звук." :
                 selected.All(s=>s.Kind==RecorderSourceKind.Microphone)
                     ? "Проверь выбранный микрофон, громкость и разрешения Windows." :

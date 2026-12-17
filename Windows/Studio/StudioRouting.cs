@@ -49,7 +49,9 @@ internal sealed record StudioPort(StudioBus Bus, string Key, string Name, string
 
 internal static class StudioRouting
 {
-    internal const string RequiresApps = "Запись отдельных приложений доступна в Windows сборки 20348 и новее.";
+    internal const string RequiresApps = "Windows не дает записать одно приложение отдельно. «Звук компьютера» включает все, что слышно на основном выходе.";
+    internal static string MissingConversationSource(AudioDevices devices) => devices.ProcessLoopback
+        ? "Для разговора добавь приложение или звук компьютера." : "Для разговора добавь «Звук компьютера».";
     internal static bool Same(string? left, string? right) => StringComparer.OrdinalIgnoreCase.Equals(left, right);
 
     internal static string? VirtualDeviceIssue(IStudioHost host)

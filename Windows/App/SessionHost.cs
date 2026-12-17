@@ -80,7 +80,7 @@ internal sealed partial class SessionHost : IStudioHost, ISettingsHost, IAutomat
             if (Profile.Mode == RecorderMode.Conversation)
             {
                 if (live.All(s => s.Kind != RecorderSourceKind.Microphone)) return "Для разговора включи микрофон.";
-                if (live.All(s => s.Kind == RecorderSourceKind.Microphone)) return "Добавь приложение или звук компьютера.";
+                if (live.All(s => s.Kind == RecorderSourceKind.Microphone)) return StudioRouting.MissingConversationSource(Devices);
                 if (haveDevices && Status.Phase == Idle && !live.Where(s => s.Kind == RecorderSourceKind.Microphone)
                     .Any(m => Devices.Inputs.Any(d => m.Uid == null ? d.IsDefault :
                         d.Uid.Equals(m.Uid,StringComparison.OrdinalIgnoreCase) || Profile.FallbackMic && d.IsDefault && !d.IsVirtual)))

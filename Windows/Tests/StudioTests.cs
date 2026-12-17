@@ -85,7 +85,10 @@ public static class StudioTests
             frame.Save(Path.Combine(directory, name + ".png"));
         }
 
-        internal Control Find(string id)
+        internal Control Find(string id) =>
+            Lookup(id) ?? throw new InvalidOperationException("Missing studio control: " + id);
+
+        internal Control? Lookup(string id)
         {
             var controls = _window.GetVisualDescendants().OfType<Control>();
             var result = controls.FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == id);
@@ -95,7 +98,7 @@ public static class StudioTests
                     body.GetVisualDescendants().OfType<Control>()
                         .FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == id) is { } child)
                     return child;
-            throw new InvalidOperationException("Missing studio control: " + id);
+            return null;
         }
 
         private Point Center(string id, TopLevel root)
@@ -307,8 +310,15 @@ public static class StudioTests
             "Replacing a routed mic with the opposite end of the cable must be blocked");
         frame.Click("studio.input.remove");
         Check(host.Profile.Sources.Count == 1, "Cannot remove mic from input picker");
+        host.Devices = currentDevices with { ProcessLoopback = false };
         frame.Click("fari.record.add");
         var search = (TextBox)frame.Find("studio.source.search");
+        Check(search.Watermark == "Микрофон или звук компьютера" &&
+            frame.Lookup("studio.source.Application." + StudioFixture.App.Uid) == null, "Offered application capture without WASAPI support");
+        host.Devices = currentDevices;
+        frame.Click("studio.refresh");
+        Check(search.Watermark == "Микрофон или приложение" &&
+            frame.Find("studio.source.Application." + StudioFixture.App.Uid) is Button, "Did not refresh application capture availability");
         search.Text = "ноут";
         frame.Flush();
         frame.Click("studio.source.Microphone." + StudioFixture.Mic.Uid);

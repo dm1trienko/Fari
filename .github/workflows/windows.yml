@@ -64,7 +64,11 @@ jobs:
           name: windows-media-${{ matrix.arch }}
           path: .build/win
       - name: Prepare offline recognition for the captured conversation
-        run: python Windows/Packaging/TinyASR.py --output .build/win/resources --source .build/win/source/vendor/tinyasr
+        shell: pwsh
+        run: |
+          $checks = @()
+          if ($env:FARI_ARCH -eq 'x86') { $checks = @('--test-kernel') }
+          python Windows/Packaging/TinyASR.py --output .build/win/resources --source .build/win/source/vendor/tinyasr @checks
       - name: Publish self-contained recorder, signal generator and recognition tests for this CPU
         id: build_audio
         run: python Windows/Packaging/Build.py --audio

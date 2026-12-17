@@ -194,7 +194,7 @@ public sealed class AutomationWindow : Window
         var list = Stack(12, Intro("Обнаружение звонков", "Добавить", "addCall", () => EditCall(null)),
             Note("Fari предложит запись, когда выбранное приложение одновременно использует микрофон и выводит звук. В браузере это может быть любая вкладка. Автозапись включается отдельно для каждого приложения."));
         if (!host.Devices.ProcessLoopback)
-            list.Children.Add(Note("Для записи отдельных приложений нужна Windows со сборкой 20348 или новее."));
+            list.Children.Add(Note(StudioRouting.RequiresApps));
         foreach (var rule in draft.Calls)
         {
             var enabled = Toggle(rule.Name, "automation.call." + draft.Calls.IndexOf(rule), rule.Enabled, value => rule.Enabled = value);

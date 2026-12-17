@@ -68,6 +68,7 @@ def main():
     target = Path(os.environ["GITHUB_WORKSPACE"]) / ".build/win/release"
     capture = target / "tests/Fari.Tests.exe"
     player = target / "device/Fari.DeviceCheck.exe"
+    subprocess.run([capture, "--probe-endpoints"], timeout=45, check=True)
     # Verify both a fresh start and reopening the same endpoints. Both must pass.
     for iteration in (1, 2):
         print(f"Virtual cable recording {iteration}/2", flush=True)

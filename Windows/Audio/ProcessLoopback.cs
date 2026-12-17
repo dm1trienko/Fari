@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wasapi.CoreAudioApi.Interfaces;
+using NAudio.Wave;
 
 namespace Fari;
 
@@ -32,6 +33,47 @@ internal struct ProcessAudioVariant
 [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IAudioAgileObject { }
 
+// 20348 is the documented floor. Updated Windows 10 2004–22H2 systems may
+// also provide the virtual interface. Check once per process, never on a UI
+// thread. A caller cancelling a device refresh must not cancel other waiters.
+internal sealed class ProcessLoopbackAvailability(int build, Action<CancellationToken> activate,
+    TimeSpan? timeout = null)
+{
+    private readonly Lazy<Task<bool>> probe = new(() => CheckAsync(activate, timeout ?? TimeSpan.FromSeconds(4)));
+
+    internal bool RequiresProbe => build is >= 19041 and < 20348;
+
+    internal bool Confirmed => build >= 20348 ||
+        (probe.IsValueCreated && probe.Value.IsCompletedSuccessfully && probe.Value.Result);
+
+    internal Task<bool> GetAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!RequiresProbe) return Task.FromResult(build >= 20348);
+        return probe.Value.WaitAsync(ct);
+    }
+
+    internal static async Task<bool> CheckAsync(Action<CancellationToken> activate, TimeSpan limit)
+    {
+        using var deadline = new CancellationTokenSource(limit);
+        var ct = deadline.Token;
+        var worker = Task.Run(() =>
+        {
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                activate(ct);
+                return !ct.IsCancellationRequested;
+            }
+            catch (Exception) { return false; }
+        });
+        // Bound discovery even if an OS call itself blocks. Late COM results
+        // are still disposed by the worker and cannot enable a failed probe.
+        try { return await worker.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
+    }
+}
+
 [SupportedOSPlatform("windows")]
 internal static class ProcessLoopback
 {
@@ -41,6 +83,29 @@ internal static class ProcessLoopback
     private static extern int ActivateAudioInterfaceAsync(
         [MarshalAs(UnmanagedType.LPWStr)] string device, ref Guid iid, nint parameters,
         IActivateAudioInterfaceCompletionHandler completion, out IActivateAudioInterfaceAsyncOperation operation);
+
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoInitializeEx(nint reserved, uint flags);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void CoUninitialize();
+
+    internal static void Probe(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Marshal.ThrowExceptionForHR(CoInitializeEx(0, 0)); // COINIT_MULTITHREADED
+        try
+        {
+            // Only our own process tree, with the same format as WasapiInput.
+            // Never call Start, acquire a capture buffer or open a microphone.
+            using var signal = new AutoResetEvent(false);
+            using var client = Activate(Environment.ProcessId, exclude: false, ct);
+            ct.ThrowIfCancellationRequested();
+            var flags = CapturePlan.For(RecorderSource.System, processLoopback: true).Timing(true).Flags;
+            client.Initialize(AudioClientShareMode.Shared, flags, 0, 0, new WaveFormat(AudioClock.Rate, 16, 2), Guid.Empty);
+            client.SetEventHandle(signal.SafeWaitHandle.DangerousGetHandle());
+        }
+        finally { CoUninitialize(); }
+    }
 
     private sealed record Result(AudioClient? Client, Exception? Failure);
 
@@ -69,6 +134,11 @@ internal static class ProcessLoopback
     internal static AudioClient Open(int pid, bool exclude, CancellationToken ct)
     {
         if (!WindowsAudioPlatform.ProcessLoopbackSupported) throw new PlatformNotSupportedException(AudioRoutes.OldSystem);
+        return Activate(pid, exclude, ct);
+    }
+
+    private static AudioClient Activate(int pid, bool exclude, CancellationToken ct)
+    {
         ct.ThrowIfCancellationRequested();
         var completion = new Completion();
         var iid = typeof(IAudioClient).GUID;

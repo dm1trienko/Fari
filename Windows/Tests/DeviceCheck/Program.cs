@@ -44,9 +44,15 @@ internal static class Program
 
         bool app = args.Contains("--test-app"), mic = args.Contains("--test-microphone");
         bool windows = OperatingSystem.IsWindows();
+        // Inventory and microphone-only checks never activate a process audio client.
+        bool checkProcess = app || session;
+        bool processes = checkProcess
+            ? await WindowsAudioPlatform.CheckProcessLoopbackAsync() : WindowsAudioPlatform.ProcessLoopbackSupported;
+        string availability = !checkProcess && WindowsAudioPlatform.RequiresProcessLoopbackProbe
+            ? "unverified" : processes ? "supported" : "unsupported";
         Console.WriteLine($"os={(windows ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "other")} " +
             $"version={Environment.OSVersion.Version} arch={RuntimeInformation.ProcessArchitecture} " +
-            $"process_loopback={(WindowsAudioPlatform.ProcessLoopbackSupported ? "supported" : "unsupported")}");
+            $"process_loopback={availability}");
         if (!OperatingSystem.IsWindows())
         {
             NoInventory();
@@ -64,7 +70,17 @@ internal static class Program
         {
             if (session)
             {
-                if (!WindowsAudioPlatform.ProcessLoopbackSupported) return Skip("process_loopback_unsupported");
+                if (!processes) return Skip("process_loopback_unsupported");
+                // Newer CI hosts normally skip the Windows 10 capability probe.
+                // Exercise its real MTA activation here, before starting the child.
+                if (!WindowsAudioPlatform.RequiresProcessLoopbackProbe &&
+                    !await ProcessLoopbackAvailability.CheckAsync(ProcessLoopback.Probe, TimeSpan.FromSeconds(4))
+                        .WaitAsync(limit.Token))
+                {
+                    Console.Error.WriteLine("self_activation=FAIL measurement=NOT_MEASURED");
+                    return Failure;
+                }
+                Console.WriteLine("self_activation=PASS measurement=NOT_MEASURED");
                 await using var child = await Tone.Create(limit.Token, idle: true);
                 var probe = await ChildLoopback.Open(child, limit.Token);
                 await using (probe) await Task.Delay(750, limit.Token);
@@ -74,7 +90,7 @@ internal static class Program
                 Console.WriteLine($"loopback_session={(ok ? "PASS" : "FAIL")} frames={probe.Frames} measurement=NOT_MEASURED");
                 return ok ? Success : Failure;
             }
-            var platform = new WindowsAudioPlatform();
+            var platform = new WindowsAudioPlatform(disableProcessLoopback: !checkProcess);
             AudioDevices devices;
             try { devices = await platform.DevicesAsync(limit.Token).WaitAsync(limit.Token); }
             catch (Exception ex) when (Unavailable(ex))
