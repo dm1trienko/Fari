@@ -113,6 +113,8 @@ public static partial class RecordingTests
             }
             catch (NotSupportedException error) when (error.Message == AudioRoutes.OldSystem) { }
         }
+        using var native = endpoint != null && OperatingSystem.IsWindows()
+            ? new EndpointProbe(devices.Outputs.Single(d => d.IsDefault)) : null;
         RecorderSource? selected = null;
         CableCall? call = null;
         if (Environment.GetEnvironmentVariable("FARI_CABLE_TEST_PID") is { } pid)

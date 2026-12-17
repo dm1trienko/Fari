@@ -66,6 +66,7 @@ jobs:
       - name: Prepare offline recognition for the captured conversation
         run: python Windows/Packaging/TinyASR.py --output .build/win/resources --source .build/win/source/vendor/tinyasr
       - name: Publish self-contained recorder, signal generator and recognition tests for this CPU
+        id: build_audio
         run: python Windows/Packaging/Build.py --audio
       - name: Verify the selected tinyASR library on English and Russian speech
         run: ./.build/win/release/tests/Fari.Tests.exe --compare-cpu
@@ -75,6 +76,7 @@ jobs:
           ./Windows/Tests/VirtualCable.ps1
           'Verified a simulated duplex call, two dual-track recordings, both Windows 10 endpoint paths, three-track isolation and a saved transcript from both sources. Virtual device only.' >> $env:GITHUB_STEP_SUMMARY
       - name: Require both Russian sentences after finalization and no words after silence
+        if: "!cancelled() && steps.build_audio.outcome == 'success'"
         run: ./.build/win/release/quality/SpeechQuality.exe .build/win/resources --rhvoice .build/win/russian.wav .build/win/russian-16.wav
 
   media:
@@ -188,6 +190,15 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { throw "Tone check failed ($LASTEXITCODE)." }
           'Synthetic loopback tone detected. Physical audio has not been verified.' >> $env:GITHUB_STEP_SUMMARY
+      - name: Test the packaged x86 recognizer on two synthetic Russian voices
+        if: matrix.arch == 'x86'
+        shell: pwsh
+        run: |
+          $package = Get-Item dist/windows/Fari-*-Windows-x86.zip
+          if (@($package).Count -ne 1) { throw 'Expected one Windows x86 portable archive.' }
+          & ./.build/win/release/tests/Fari.Tests.exe --test-models $package.FullName .build/win/russian.wav .build/win/formant.wav .build/win/dialogue.wav
+          if ($LASTEXITCODE -ne 0) { throw "x86 speech validation failed ($LASTEXITCODE)." }
+          'Portable x86 archive passed offline recognition and timestamp checks on both synthetic voices.' >> $env:GITHUB_STEP_SUMMARY
       - name: Install both GigaAM models and speaker separation, transcribe and remove them
         if: >-
           matrix.arch == 'x64' && !cancelled() && steps.publish.outcome == 'success' &&

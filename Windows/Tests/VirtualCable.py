@@ -38,7 +38,7 @@ def wait_for(process, expected):
     raise RuntimeError(f"Child exited before {expected}")
 
 
-def record(capture, player, selected=None, *, endpoint=None):
+def record(capture, player, selected=None, *, endpoint=None, live=None):
     target = {"FARI_CABLE_TEST_PID": str(selected.pid)} if selected is not None else {}
     if endpoint is not None:
         target["FARI_TEST_ENDPOINT"] = endpoint
@@ -49,7 +49,11 @@ def record(capture, player, selected=None, *, endpoint=None):
             wait_for(selected, "DONE")
             send(recorder, "MARK")
             wait_for(recorder, "MARKED")
-        subprocess.run([player, "--test-app"], timeout=45, check=True)
+        if live is None:
+            subprocess.run([player, "--test-app"], timeout=45, check=True)
+        else:
+            send(live, "PLAY")
+            wait_for(live, "DONE")
         send(recorder, "STOP")
         for line in recorder.stdout:
             print(line.rstrip(), flush=True)
@@ -71,9 +75,24 @@ def main():
 
     # Exercise both Windows 10 paths on the hosted VM. These are endpoint
     # captures, not a claim that the hosted OS itself is Windows 10.
+    failed_modes = []
     for mode in ("events", "polling"):
         print(f"Windows 10 endpoint capture ({mode})", flush=True)
-        record(capture, player, endpoint=mode)
+        try:
+            if mode == "events":
+                record(capture, player, endpoint=mode)
+            else:
+                nonce = uuid.uuid4().hex
+                with child([player, "--test-app", "--internal-render"], FARI_DEVICECHECK_PIPE=nonce) as live:
+                    send(live, nonce)
+                    wait_for(live, "READY")
+                    record(capture, player, endpoint=mode, live=live)
+                    live.stdin.close()
+                    if live.wait(timeout=10):
+                        raise RuntimeError("The endpoint renderer did not stop cleanly")
+        except RuntimeError as error:
+            print(f"Endpoint capture failed ({mode}): {error}", flush=True)
+            failed_modes.append(mode)
 
     print("Three tracks with a selected application and a second independent renderer", flush=True)
     nonce = uuid.uuid4().hex
@@ -106,6 +125,9 @@ def main():
                 print(line.rstrip(), flush=True)
             if recorder.wait(timeout=20):
                 raise RuntimeError("The saved conversation failed transcription checks")
+
+    if failed_modes:
+        raise RuntimeError(f"Failed Windows 10 WASAPI endpoint modes: {failed_modes}")
 
 
 if __name__ == "__main__":
