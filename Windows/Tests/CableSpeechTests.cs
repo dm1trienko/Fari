@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Fari.Tests;
 
 public static partial class RecordingTests
@@ -32,13 +34,26 @@ public static partial class RecordingTests
         await using var player = await platform.StartOutputAsync(endpoint.Uid, _ => limit.Cancel(), ct);
         Console.WriteLine("SPEECH_READY");
         Check(await Console.In.ReadLineAsync(ct) == "OPEN", "missing duplex request");
-        // Simulate the other end of a call. Open only the verified virtual
-        // input and discard packets. Do not monitor or route them to output.
-        var cable = (await CheckCable(platform)).Inputs.Single();
-        await using var input = await platform.StartInputAsync(RecorderSource.Mic(cable.Uid, cable.Name),
-            _ => { }, _ => limit.Cancel(), ct);
+        await VerifyFeedbackGuard(platform, ct);
+        using var peer = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--call-cable-input")
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
+        }) ?? throw new InvalidOperationException("Could not launch the call input helper");
+        try
+        {
+            await PlayControl(player, samples.ToArray(), ct);
+        }
+        finally
+        {
+            peer.StandardInput.Close();
+            await peer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Check(peer.ExitCode == 0, "call input helper failed");
+    }
+
+    private static async Task PlayControl(IAudioOutput player, float[] pcm, CancellationToken ct)
+    {
         Check(await Console.In.ReadLineAsync(ct) == "PLAY", "missing playback request");
-        var pcm = samples.ToArray();
         const int block = AudioClock.Rate / 50;
         double started = AudioClock.Now;
         for (int i = 0; i < pcm.Length; i += block)

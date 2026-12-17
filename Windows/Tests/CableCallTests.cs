@@ -2,6 +2,37 @@ namespace Fari.Tests;
 
 public static partial class RecordingTests
 {
+    // The test peer uses a dedicated microphone helper like a browser.
+    // It has no output, reads only the known test cable and drops every packet.
+    internal static async Task CaptureForCall()
+    {
+        CheckHost();
+        Check(Console.IsInputRedirected, "missing call coordinator");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var ct = limit.Token;
+        var audio = new WindowsAudioPlatform();
+        var cable = (await CheckCable(audio)).Inputs.Single();
+        await using var input = await audio.StartInputAsync(RecorderSource.Mic(cable.Uid, cable.Name),
+            _ => { }, _ => limit.Cancel(), ct);
+        Check(await Console.In.ReadLineAsync(ct) == null, "unexpected call input request");
+    }
+
+    private static async Task VerifyFeedbackGuard(WindowsAudioPlatform audio, CancellationToken ct)
+    {
+        var cable = (await CheckCable(audio)).Inputs.Single();
+        try
+        {
+            await using var input = await audio.StartInputAsync(RecorderSource.Mic(cable.Uid, cable.Name),
+                _ => { }, _ => { }, ct);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == AudioRoutes.Feedback)
+        {
+            Console.WriteLine("PASS feedback guard refused the same virtual cable in both directions");
+            return;
+        }
+        throw new InvalidOperationException("The same cable cannot be monitored back onto itself");
+    }
+
     // Discover the sibling through real WASAPI session metadata. No mock
     // endpoints, synthetic clock or automatic-recording preference here.
     private sealed class CableCall(WindowsAudioPlatform audio, AudioApplication expected)

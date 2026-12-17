@@ -42,6 +42,11 @@ public static class Program
                 RecordingTests.PlayCableSpeech().GetAwaiter().GetResult();
                 return 0;
             }
+            if (args is ["--call-cable-input"])
+            {
+                RecordingTests.CaptureForCall().GetAwaiter().GetResult();
+                return 0;
+            }
             if (args is ["--test-cable"])
             {
                 Test("WASAPI multitrack recording", RecordingTests.VirtualCable).GetAwaiter().GetResult();
