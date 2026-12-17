@@ -55,10 +55,10 @@ internal sealed class ChildLoopback : WasapiWorker
                 WindowsProcessCatalog.VerifyAlive(handle);
                 while (!ct.IsCancellationRequested && capture.GetNextPacketSize() > 0)
                 {
-                    var data = capture.GetBuffer(out int frames, out var status, out _, out long qpc);
+                    var data = capture.GetBuffer(out int frames, out var status, out long position, out long qpc);
                     if (frames == 0) break;
                     AudioPacket packet;
-                    try { packet = decoder.Read(data, frames, status, qpc, AudioClock.Now); }
+                    try { packet = decoder.Read(data, frames, status, qpc, AudioClock.Now, position); }
                     finally { capture.ReleaseBuffer(frames); }
                     if (!NonSilent)
                         foreach (float sample in packet.Samples)

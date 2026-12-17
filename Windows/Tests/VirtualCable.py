@@ -38,4 +38,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Verify both a fresh start and reopening the same endpoints. Both must pass.
+    for iteration in (1, 2):
+        print(f"Virtual cable recording {iteration}/2", flush=True)
+        main()

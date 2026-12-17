@@ -77,10 +77,10 @@ internal sealed class WasapiInput(RecorderSource source, Action<AudioPacket> rec
 
                 while (!ct.IsCancellationRequested && capture.GetNextPacketSize() > 0)
                 {
-                    nint buffer = capture.GetBuffer(out int frames, out var status, out _, out long qpc);
+                    nint buffer = capture.GetBuffer(out int frames, out var status, out long position, out long qpc);
                     if (frames == 0) break;
                     AudioPacket packet;
-                    try { packet = decoder.Read(buffer, frames, status, qpc, AudioClock.Now); }
+                    try { packet = decoder.Read(buffer, frames, status, qpc, AudioClock.Now, position); }
                     finally { capture.ReleaseBuffer(frames); }
                     if (ct.IsCancellationRequested) break;
                     // If the excluded tree has exited, accepting one more packet
@@ -153,20 +153,34 @@ internal sealed class CaptureDecoder(int channels)
 {
     private short[] buffer = [];
     private double? expected;
+    private long? nextDeviceFrame;
 
-    internal AudioPacket Read(nint data, int frames, AudioClientBufferFlags flags, long qpc, double now)
+    internal AudioPacket Read(nint data, int frames, AudioClientBufferFlags flags, long qpc, double now,
+        long? devicePosition = null)
     {
         if (frames is <= 0 or > AudioClock.Rate * 2 || channels is not (1 or 2))
             throw new InvalidDataException("Неожиданный размер аудиопакета.");
         // pu64QPCPosition is the *first* frame in 100 ns units. Stopwatch on
         // Windows uses the same QPC clock, but its raw ticks have another rate.
         double period = (double)frames / AudioClock.Rate, stamp = qpc / 10_000_000.0;
+        bool continuous = !flags.HasFlag(AudioClientBufferFlags.DataDiscontinuity);
         if (qpc <= 0 || flags.HasFlag(AudioClientBufferFlags.TimestampError) || Math.Abs(stamp - now) > 5)
         {
             stamp = Math.Max(0, now - period);
-            if (!flags.HasFlag(AudioClientBufferFlags.DataDiscontinuity) && expected is { } next &&
-                Math.Abs(stamp - next) < 0.02) stamp = next;
+            if (continuous && expected is { } next && Math.Abs(stamp - next) < 0.02 &&
+                (devicePosition == null || devicePosition == nextDeviceFrame)) stamp = next;
         }
+        else if (continuous && devicePosition is >= 0 && devicePosition == nextDeviceFrame &&
+                 expected is { } prior && Math.Abs(stamp - prior) < .04)
+        {
+            // Contiguous device frames are stronger evidence of continuity than
+            // noisy per-packet QPC estimates. Follow slow hardware drift, within
+            // RecordingClock.Align's resampling budget. Re-anchor after real gaps.
+            double correction = (stamp - prior) * Math.Min(period * .5, 1);
+            stamp = prior + Math.Clamp(correction, -period * .001, period * .001);
+        }
+        nextDeviceFrame = devicePosition is >= 0 && devicePosition <= long.MaxValue - frames
+            ? devicePosition + frames : null;
         expected = stamp + period;
         var samples = new float[frames]; // Ownership transfers to the recording engine.
         if (flags.HasFlag(AudioClientBufferFlags.Silent)) return new(stamp, samples);

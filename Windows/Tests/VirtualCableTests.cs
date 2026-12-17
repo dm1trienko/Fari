@@ -33,6 +33,58 @@ public static partial class RecordingTests
         return devices;
     }
 
+    // Measure packets before file alignment. Compare with the saved WAV to
+    // distinguish driver delivery failures from gaps introduced by the writer.
+    private sealed class CableProbe(WindowsAudioPlatform platform) : IAudioPlatform
+    {
+        private sealed class StreamAudit
+        {
+            private readonly DeviceCheck.Detector detector = new();
+            private long? end;
+            private int packets, gaps;
+            private long maxError;
+
+            internal void Receive(AudioPacket packet)
+            {
+                detector.Add(packet.Samples);
+                var (at, samples) = RecordingClock.Align(packet.Samples, RecordingClock.Stamp(packet.Time), end);
+                if (end is { } prev && at != prev)
+                {
+                    gaps++;
+                    maxError = Math.Max(maxError, Math.Abs(at - prev));
+                }
+                end = at + samples.Length;
+                packets++;
+            }
+
+            internal void Report(string name) =>
+                Console.WriteLine($"raw_{name} packets={packets} frames={detector.Frames} gaps={gaps} " +
+                                  $"max_gap={maxError} tone_sequence={(detector.Match ? "matched" : "missing")}");
+        }
+
+        private readonly StreamAudit input = new(), loopback = new();
+
+        public Task<AudioDevices> DevicesAsync(CancellationToken ct = default) => platform.DevicesAsync(ct);
+        public Task<IAudioOutput> StartOutputAsync(string uid, Action<string> failed, CancellationToken ct = default)
+            => throw new InvalidOperationException("The capture probe must never render audio.");
+        public Task<IAsyncDisposable> StartInputAsync(RecorderSource source, Action<AudioPacket> receive,
+            Action<string> failed, CancellationToken ct = default)
+        {
+            var audit = source.Kind == RecorderSourceKind.Microphone ? input : loopback;
+            return platform.StartInputAsync(source, packet =>
+            {
+                audit.Receive(packet);
+                receive(packet);
+            }, failed, ct);
+        }
+
+        internal void Report()
+        {
+            input.Report("input");
+            loopback.Report("loopback");
+        }
+    }
+
     internal static async Task VirtualCable()
     {
         Check(Console.IsInputRedirected, "missing coordinator");
@@ -45,7 +97,8 @@ public static partial class RecordingTests
         {
             using var store = new RecordingLibrary(root);
             store.Load();
-            await using var engine = new RecordingEngine(platform, store);
+            var probe = new CableProbe(platform);
+            await using var engine = new RecordingEngine(probe, store);
             var cable = RecorderSource.Mic(devices.Inputs.Single().Uid, "Virtual cable");
             var system = RecorderSource.System;
             var profile = new RecorderProfile
@@ -61,6 +114,7 @@ public static partial class RecordingTests
             Check(await Console.In.ReadLineAsync(ct) == "STOP", "the independent generator exited unexpectedly");
             await Task.Delay(500, ct);
             var session = await engine.StopAsync(ct) ?? throw new InvalidOperationException("No recording");
+            probe.Report();
             Check(session.Tracks.Count == 2, "expected two audio tracks");
             var a = Samples(store, session, cable.Id);
             var b = Samples(store, session, system.Id);

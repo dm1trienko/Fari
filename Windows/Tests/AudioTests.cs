@@ -27,6 +27,7 @@ public static class AudioTests
         Routes();
         Applications();
         ClockAndPcm();
+        PacketTiming();
         NativeLayout();
         await Output();
         await AudioSpeakerTests.Run();
@@ -184,6 +185,66 @@ public static class AudioTests
               watch.Stalled(104, true, false), "idle vs broken tap");
         watch.Received(105);
         Check(!watch.Stalled(106, true, true) && watch.Stalled(109, true, true), "microphone watchdog");
+    }
+
+    // A real continuous stream may carry noisy QPC timestamps. Reassemble
+    // its actual PCM by time, then apply the same detector as the driver test.
+    private static void PacketTiming()
+    {
+        const int frames = 480;
+        const long origin = 10_000_000_000;
+        var decoder = new CaptureDecoder(1);
+        var tone = new float[DeviceCheck.Signal.Block];
+        var pcm = new short[frames];
+        var timeline = new float[tone.Length * (DeviceCheck.Signal.Blocks + 1)];
+        long? end = null;
+        int breaks = 0;
+        nint ptr = Marshal.AllocCoTaskMem(frames * sizeof(short));
+        try
+        {
+            for (int i = 0; i < DeviceCheck.Signal.Blocks * 2; i++)
+            {
+                if (i % 2 == 0) DeviceCheck.Signal.Fill(tone, i / 2);
+                for (int j = 0; j < frames; j++) pcm[j] = RecordingClock.Pcm16(tone[i % 2 * frames + j]);
+                Marshal.Copy(pcm, 0, ptr, frames);
+                long qpc = origin + i * 100_000 + (i == 0 ? 0 : i % 2 == 0 ? 20_000 : -20_000);
+                var packet = decoder.Read(ptr, frames, 0, qpc, 1000.015 + i * .01, (long)i * frames);
+                var (at, samples) = RecordingClock.Align(packet.Samples,
+                    RecordingClock.Stamp(packet.Time) - RecordingClock.Stamp(1000), end);
+                if (end != null && end != at) breaks++;
+                samples.CopyTo(timeline, at);
+                end = at + samples.Length;
+            }
+        }
+        finally { Marshal.FreeCoTaskMem(ptr); }
+        var detector = new DeviceCheck.Detector();
+        detector.Add(timeline);
+        Check(detector.Match && breaks == 0, $"continuous input damaged by QPC jitter, breaks={breaks}");
+
+        const AudioClientBufferFlags silent = AudioClientBufferFlags.Silent;
+        decoder = new CaptureDecoder(1);
+        decoder.Read(0, frames, silent, origin, 1000.01, 0);
+        var lost = decoder.Read(0, frames, silent, origin + 200_000, 1000.03, 2 * frames);
+        Check(lost.Time == 1000.02, "actual lost input frames were masked");
+        var flagged = decoder.Read(0, frames, silent | AudioClientBufferFlags.DataDiscontinuity,
+            origin + 400_000, 1000.05, 3 * frames);
+        Check(flagged.Time == 1000.04, "a driver discontinuity was masked");
+        var resumed = decoder.Read(0, frames, silent, origin + 4_000_000, 1000.41, 4 * frames);
+        Check(resumed.Time == 1000.4, "a suspended input was compressed");
+
+        decoder = new CaptureDecoder(1);
+        end = null;
+        for (int i = 0; i <= 6000; i++)
+        {
+            // 200 ppm offset from the host clock over a minute.
+            long qpc = origin + 100_020L * i;
+            var packet = decoder.Read(0, frames, silent, qpc, qpc / 1e7 + .01, (long)i * frames);
+            var (at, data) = RecordingClock.Align(packet.Samples, RecordingClock.Stamp(packet.Time), end);
+            Check(end == null || at == end, "rate correction introduced a hole");
+            end = at + data.Length;
+        }
+        Check(Math.Abs(end!.Value - RecordingClock.Stamp(1060.022)) < 48, "device drift exceeded 1 ms");
+        Console.WriteLine("PASS continuous tones under QPC jitter, drift, packet loss and suspension");
     }
 
     private static async Task Output()
