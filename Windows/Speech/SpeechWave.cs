@@ -21,7 +21,7 @@ internal sealed class SpeechWave : IDisposable
     public const int Block = 8000;
 
     // The dictation owns the encrypted file until the final decoder returns.
-    internal SpeechWave(PrivateSpeechBuffer source)
+    internal SpeechWave(PrivateSpeechBuffer source, bool wideBand = false)
     {
         source.PrepareRead();
         temporary = source;
@@ -31,10 +31,10 @@ internal sealed class SpeechWave : IDisposable
         remaining = total = checked(source.Frames * bytesPerFrame);
         mono = new float[Block * 3];
         raw = new byte[mono.Length * bytesPerFrame];
-        decimator = new();
+        decimator = new(wideBand);
     }
 
-    public SpeechWave(string path)
+    public SpeechWave(string path, bool wideBand = false)
     {
         file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
         try
@@ -98,7 +98,7 @@ internal sealed class SpeechWave : IDisposable
             file.Position = offset;
             mono = new float[Block * (rate / 16000)];
             raw = new byte[mono.Length * bytesPerFrame];
-            if (rate == 48000) decimator = new();
+            if (rate == 48000) decimator = new(wideBand);
         }
         catch
         {
@@ -156,27 +156,39 @@ internal sealed class SpeechWave : IDisposable
     public void Dispose() => file?.Dispose();
 }
 
-// Linear-phase FIR, 48 kHz -> 16 kHz. A symmetric 97-tap Hamming window at
-// 7.2 kHz attenuates out-of-band audio before decimation. Delay is compensated
-// in both directions, so a word's clock stays aligned with the source WAV.
+// Linear-phase FIR, 48 kHz -> 16 kHz. Use the short filter for live tinyASR
+// and its file equivalent. The offline GigaAM models need the full speech
+// band through 7.2 kHz. A longer Blackman filter narrows the transition to
+// 7.2–8 kHz without aliasing. Both paths compensate their entire group delay.
 internal sealed class SpeechDecimator
 {
-    private const int Half = 48, Taps = 2 * Half + 1;
-    private static readonly float[] Kernel = Coefficients();
-    private readonly float[] history = new float[Taps * 2];
-    private int position, untilOutput = Half;
+    private static readonly float[] Short = Coefficients(48, 7200d / 48000, false);
+    private static readonly float[] Wide = Coefficients(192, 7600d / 48000, true);
+    private readonly float[] kernel, history;
+    private readonly int half, taps;
+    private int position, untilOutput;
 
-    private static float[] Coefficients()
+    internal SpeechDecimator(bool wideBand = false)
     {
-        const double cutoff = 7200d / 48000;
-        var values = new float[Taps];
-        for (int i = -Half; i <= Half; i++)
+        kernel = wideBand ? Wide : Short;
+        taps = kernel.Length;
+        half = untilOutput = taps / 2;
+        history = new float[taps * 2];
+    }
+
+    private static float[] Coefficients(int half, double cutoff, bool blackman)
+    {
+        var values = new float[half * 2 + 1];
+        for (int i = -half; i <= half; i++)
         {
             double sinc = i == 0 ? 2 * cutoff : Math.Sin(2 * Math.PI * cutoff * i) / (Math.PI * i);
-            values[i + Half] = (float)(sinc * (0.54 + 0.46 * Math.Cos(Math.PI * i / Half)));
+            double angle = Math.PI * i / half;
+            double window = blackman ? .42 + .5 * Math.Cos(angle) + .08 * Math.Cos(2 * angle)
+                                     : .54 + .46 * Math.Cos(angle);
+            values[i + half] = (float)(sinc * window);
         }
         float scale = values.Sum();
-        for (int i = 0; i < Taps; i++) values[i] /= scale;
+        for (int i = 0; i < values.Length; i++) values[i] /= scale;
         return values;
     }
 
@@ -185,13 +197,13 @@ internal sealed class SpeechDecimator
         int count = 0;
         foreach (float sample in samples)
         {
-            history[position + Taps] = history[position] = float.IsFinite(sample) ? Math.Clamp(sample, -1, 1) : 0;
-            if (++position == Taps) position = 0;
+            history[position + taps] = history[position] = float.IsFinite(sample) ? Math.Clamp(sample, -1, 1) : 0;
+            if (++position == taps) position = 0;
             if (untilOutput-- > 0) continue;
             untilOutput = 2;
-            var frame = history.AsSpan(position, Taps);
-            float sum = Kernel[Half] * frame[Half];
-            for (int i = 0; i < Half; i++) sum += Kernel[i] * (frame[i] + frame[Taps - 1 - i]);
+            var frame = history.AsSpan(position, taps);
+            float sum = kernel[half] * frame[half];
+            for (int i = 0; i < half; i++) sum += kernel[i] * (frame[i] + frame[taps - 1 - i]);
             output[count++] = Math.Clamp(sum, -1, 1);
         }
         return count;
@@ -199,7 +211,7 @@ internal sealed class SpeechDecimator
 
     public int Finish(Span<float> output)
     {
-        Span<float> tail = stackalloc float[Half];
+        Span<float> tail = stackalloc float[half];
         tail.Clear();
         return Convert(tail, output);
     }

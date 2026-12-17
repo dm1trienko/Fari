@@ -53,11 +53,11 @@ public sealed class SpeechService : IDisposable
     public Task<IReadOnlyList<RecorderPhrase>> RecognizeAsync(string wavPath, Guid sourceId,
         string model = "tiny", IProgress<double>? progress = null, CancellationToken ct = default,
         IProgress<string>? partial = null) =>
-        RecognizeCoreAsync(() => new SpeechWave(wavPath), sourceId, model, progress, ct, partial);
+        RecognizeCoreAsync(() => new SpeechWave(wavPath, wideBand: model != "tiny"), sourceId, model, progress, ct, partial);
 
     internal Task<IReadOnlyList<RecorderPhrase>> RecognizePrivateAsync(PrivateSpeechBuffer source,
         Guid sourceId, string model, CancellationToken ct) =>
-        RecognizeCoreAsync(() => new SpeechWave(source), sourceId, model, null, ct, null);
+        RecognizeCoreAsync(() => new SpeechWave(source, wideBand: model != "tiny"), sourceId, model, null, ct, null);
 
     private async Task<IReadOnlyList<RecorderPhrase>> RecognizeCoreAsync(Func<SpeechWave> open, Guid sourceId,
         string model, IProgress<double>? progress, CancellationToken ct, IProgress<string>? partial)

@@ -28,6 +28,7 @@ public static class AudioTests
         Applications();
         ClockAndPcm();
         PacketTiming();
+        SpeechFilter();
         NativeLayout();
         await Output();
         await AudioSpeakerTests.Run();
@@ -245,6 +246,38 @@ public static class AudioTests
         }
         Check(Math.Abs(end!.Value - RecordingClock.Stamp(1060.022)) < 48, "device drift exceeded 1 ms");
         Console.WriteLine("PASS continuous tones under QPC jitter, drift, packet loss and suspension");
+    }
+
+    private static void SpeechFilter()
+    {
+        static float[] Reduce(float[] samples, int block)
+        {
+            var filter = new SpeechDecimator(wideBand: true);
+            float[] output = new float[(samples.Length + 2) / 3];
+            int n = 0;
+            for (int i = 0; i < samples.Length; i += block)
+                n += filter.Convert(samples.AsSpan(i, Math.Min(block, samples.Length - i)), output.AsSpan(n));
+            n += filter.Finish(output.AsSpan(n));
+            Check(n == output.Length, "lost resampled frames");
+            return output;
+        }
+
+        static float[] Tone(int hz) => Enumerable.Range(0, 48005)
+            .Select(i => (float)(.5 * Math.Sin(2 * Math.PI * hz * i / AudioClock.Rate))).ToArray();
+        var high = Tone(7200);
+        var speech = Reduce(high, 317);
+        Check(speech.SequenceEqual(Reduce(high, high.Length)), "filter depends on decoder packet sizes");
+        Check(speech[100..^100].Select((s, i) => Math.Abs(s - high[(i + 100) * 3])).Max() < .001,
+            "upper speech band distorted or delayed");
+        var aliased = Reduce(Tone(8100), 960);
+        Check(aliased[100..^100].Max(s => Math.Abs(s)) < .001, "out-of-band audio aliased into speech");
+        float[] impulse = new float[48005];
+        impulse[24000] = 1;
+        var point = Reduce(impulse, 512);
+        Check(Array.IndexOf(point, point.Max()) == 8000, "timestamp moved during decimation");
+        foreach (int length in new[] { 0, 1, 2, 3, 191, 192, 193, 23999, 24000, 24001 })
+            Check(Reduce(new float[length], 127).All(s => s == 0), "filter tail generated audio");
+        Console.WriteLine("PASS 48/16 kHz speech passband, anti-aliasing, exact length and word alignment");
     }
 
     private static async Task Output()
