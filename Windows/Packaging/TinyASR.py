@@ -19,6 +19,11 @@ import shutil
 import subprocess
 import tempfile
 
+if __package__:
+    from .Download import download
+else:
+    from Download import download
+
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / ".build/win/qa-speech"
 CACHE = WORK / "downloads"
@@ -57,15 +62,8 @@ def fetch(url: str, name: str, checksum: str, candidates=(), blob=False) -> Path
     for candidate in (*candidates, target):
         if candidate.is_file() and digest(candidate, blob) == checksum:
             return candidate
-    target.parent.mkdir(parents=True, exist_ok=True)
     print(f"Downloading {name}", flush=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as temp:
-        part = Path(temp) / "download"
-        subprocess.run(["curl" + SUFFIX, "-fLsS", "--proto", "=https", "--retry", "3",
-                        "--max-time", "420", "-o", str(part), url], check=True)
-        if digest(part, blob) != checksum:
-            raise RuntimeError(f"Incorrect checksum for {name}")
-        os.replace(part, target)
+    download(url, target, lambda part: digest(part, blob) == checksum)
     return target
 
 

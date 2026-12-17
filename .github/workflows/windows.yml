@@ -47,7 +47,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/windows/'))
-    runs-on: windows-2025
+    # Exercise the documented process loopback floor as well as a recent host.
+    runs-on: ${{ matrix.arch == 'x86' && 'windows-2022' || 'windows-2025' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,6 +106,9 @@ jobs:
           source scripts/ffmpeg-source.conf
           mkdir -p media-drop/media
           cp ".build/win/media/ffmpeg-$FFMPEG_VERSION.tar.xz" media-drop/media/
+      - name: Verify crash recovery and checksum enforcement for build inputs
+        if: matrix.arch == 'x86'
+        run: python3 Windows/Packaging/DownloadTests.py
       - name: Generate synthetic speech samples
         shell: bash
         run: |
@@ -158,6 +162,8 @@ jobs:
       - name: Restore locked dependencies, publish and exercise Windows binaries
         id: publish
         shell: pwsh
+        env:
+          FARI_TEST_LONG_DICTATION: '1'
         run: |
           $env:FARI_SPEECH_WAV = (Resolve-Path .build/win/fixture.wav).Path
           python Windows/Packaging/Build.py --test

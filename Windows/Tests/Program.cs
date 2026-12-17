@@ -40,6 +40,11 @@ public static class Program
                 RecordingTests.ProbeEndpoints().GetAwaiter().GetResult();
                 return 0;
             }
+            if (args is ["--configure-cable"])
+            {
+                RecordingTests.ConfigureCable().GetAwaiter().GetResult();
+                return 0;
+            }
             if (args is ["--compare-cpu"])
             {
                 Test("tinyASR CPU variants", RecordingTests.CompareCpu).GetAwaiter().GetResult();
@@ -113,6 +118,15 @@ public static class Program
         {
             Console.Error.WriteLine(ex);
             return 1;
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var process = Process.GetCurrentProcess();
+                Console.WriteLine($"test_memory arch={RuntimeInformation.ProcessArchitecture} " +
+                    $"peak_working_set_bytes={process.PeakWorkingSet64} peak_paged_bytes={process.PeakPagedMemorySize64}");
+            }
         }
     }
 }
