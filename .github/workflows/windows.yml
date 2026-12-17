@@ -70,11 +70,11 @@ jobs:
           }
       - name: Compare generic x64 and AVX2 on the same English and Russian files
         run: ./Windows/Tests/bin/Release/net10.0/Fari.Tests.exe --compare-cpu
-      - name: Check repeated recordings, process exclusion and the saved WAV files
+      - name: Check live call detection, repeated recordings, process exclusion and saved WAVs
         shell: pwsh
         run: |
           ./Windows/Tests/VirtualCable.ps1
-          'Verified two dual-track recordings, three-track application isolation and a saved transcript from both sources. Virtual device only.' >> $env:GITHUB_STEP_SUMMARY
+          'Verified a simulated duplex call, two dual-track recordings, three-track isolation and a saved transcript from both sources. Virtual device only.' >> $env:GITHUB_STEP_SUMMARY
       - name: Require both Russian sentences after finalization and no words after silence
         run: dotnet run -c Release --project Windows/Tests/SpeechQuality/SpeechQuality.csproj -- .build/win/resources --rhvoice .build/win/russian.wav .build/win/russian-16.wav
 

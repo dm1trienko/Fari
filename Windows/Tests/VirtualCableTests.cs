@@ -100,6 +100,7 @@ public static partial class RecordingTests
         var platform = new WindowsAudioPlatform();
         var devices = await CheckCable(platform);
         RecorderSource? selected = null;
+        CableCall? call = null;
         if (Environment.GetEnvironmentVariable("FARI_CABLE_TEST_PID") is { } pid)
         {
             int target = int.Parse(pid);
@@ -116,6 +117,7 @@ public static partial class RecordingTests
             }
             if (app == null) throw new InvalidOperationException("The selected renderer was not in the live application list.");
             selected = RecorderSource.App(app.Uid, app.Name);
+            if (speech) call = new CableCall(platform, app);
         }
         string root = Directory.CreateTempSubdirectory("Fari-WASAPI-").FullName;
         try
@@ -133,6 +135,7 @@ public static partial class RecordingTests
                 AutoTranscribe = false, FallbackMic = false
             };
             if (selected != null && !speech) profile.Sources.Add(selected);
+            if (call != null) await call.WaitForCall(profile, ct);
             await engine.StartAsync(profile, ct);
             Check(engine.Status.Phase == RecordingPhase.Recording, "recording both WASAPI streams");
             Console.WriteLine("CABLE_READY");
@@ -150,7 +153,7 @@ public static partial class RecordingTests
             if (speech)
             {
                 Console.WriteLine("SPEECH_CLOSED");
-                await VerifyRecordedSpeech(root, store, session, ct);
+                await Task.WhenAll(call!.WaitForEnd(ct), VerifyRecordedSpeech(root, store, session, ct));
                 return;
             }
             probe.Report(selected != null);

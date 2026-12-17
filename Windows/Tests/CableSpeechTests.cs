@@ -16,7 +16,7 @@ public static partial class RecordingTests
     {
         string data = MediaFixtureRoot();
         Check(Console.IsInputRedirected && Console.IsOutputRedirected, "missing speech coordinator");
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = limit.Token;
         var platform = new WindowsAudioPlatform();
         var devices = await CheckCable(platform);
@@ -31,6 +31,12 @@ public static partial class RecordingTests
         Check(samples.Count > 3 * AudioClock.Rate, "missing speech sample");
         await using var player = await platform.StartOutputAsync(endpoint.Uid, _ => limit.Cancel(), ct);
         Console.WriteLine("SPEECH_READY");
+        Check(await Console.In.ReadLineAsync(ct) == "OPEN", "missing duplex request");
+        // Simulate the other end of a call. Open only the verified virtual
+        // input and discard packets. Do not monitor or route them to output.
+        var cable = (await CheckCable(platform)).Inputs.Single();
+        await using var input = await platform.StartInputAsync(RecorderSource.Mic(cable.Uid, cable.Name),
+            _ => { }, _ => limit.Cancel(), ct);
         Check(await Console.In.ReadLineAsync(ct) == "PLAY", "missing playback request");
         var pcm = samples.ToArray();
         const int block = AudioClock.Rate / 50;

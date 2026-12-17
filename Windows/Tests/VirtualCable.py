@@ -85,6 +85,8 @@ def main():
         wait_for(speaker, "SPEECH_READY")
         with child([capture, "--test-cable"], FARI_CABLE_TEST_PID=str(speaker.pid),
                    FARI_CABLE_SPEECH="1") as recorder:
+            wait_for(recorder, "CALL_OPEN_INPUT")
+            send(speaker, "OPEN")
             wait_for(recorder, "CABLE_READY")
             send(speaker, "PLAY")
             wait_for(speaker, "SPEECH_DONE")
