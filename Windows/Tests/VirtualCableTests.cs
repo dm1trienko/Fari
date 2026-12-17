@@ -4,14 +4,19 @@ public static partial class RecordingTests
 {
     // One disposable, initially soundless Windows VM. Never allow a physical
     // input, a default microphone fallback, or a recording outside this test.
-    internal static async Task VirtualCable()
+    private static void CheckHost()
     {
-        Check(OperatingSystem.IsWindows() && Console.IsInputRedirected &&
+        Check(OperatingSystem.IsWindows() &&
               Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
+              Environment.GetEnvironmentVariable("GITHUB_JOB") == "audio" &&
               Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true", "requires an isolated GitHub Windows VM");
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(80));
-        var ct = limit.Token;
-        var platform = new WindowsAudioPlatform();
+    }
+
+    internal static async Task<AudioDevices> CheckCable(WindowsAudioPlatform platform)
+    {
+        CheckHost();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
         var devices = await platform.DevicesAsync(ct);
         static bool Cable(AudioEndpoint device) =>
             device.IsVirtual && device.Name.Contains("VB-Audio Virtual Cable", StringComparison.OrdinalIgnoreCase);
@@ -25,6 +30,16 @@ public static partial class RecordingTests
               devices.Inputs[0].Name.StartsWith("CABLE Output", StringComparison.OrdinalIgnoreCase) &&
               devices.Outputs.All(Cable) && devices.Outputs.Any(d => d.IsDefault),
               "expected only the verified virtual cable endpoints");
+        return devices;
+    }
+
+    internal static async Task VirtualCable()
+    {
+        Check(Console.IsInputRedirected, "missing coordinator");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(80));
+        var ct = limit.Token;
+        var platform = new WindowsAudioPlatform();
+        var devices = await CheckCable(platform);
         string root = Directory.CreateTempSubdirectory("Fari-WASAPI-").FullName;
         try
         {

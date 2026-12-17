@@ -28,7 +28,7 @@ internal static class ModelReleaseTests
         }
     }
 
-    internal static async Task Run(string portable, string russian, string dialogue)
+    internal static async Task Run(string portable, string russian, string formant, string dialogue)
     {
         Check(OperatingSystem.IsWindows() &&
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted" &&
@@ -45,7 +45,7 @@ internal static class ModelReleaseTests
             foreach (var run in new Func<Task>[]
             {
                 () => Speakers(path, dialogue, timeout.Token),
-                () => Speech(root, path, russian, timeout.Token)
+                () => Speech(root, path, russian, formant, timeout.Token)
             })
             {
                 try { await run(); }
@@ -56,13 +56,18 @@ internal static class ModelReleaseTests
         finally { temp.Delete(true); }
     }
 
-    private static async Task Speech(string root, string data, string input, CancellationToken ct)
+    private static async Task Speech(string root, string data, string input, string formant, CancellationToken ct)
     {
         string models = Path.Combine(data, "Speech");
         using var speech = new SpeechService(root, models) { Language = "ru,en" };
         Check(speech.AvailableModels.SequenceEqual(["tiny"]), "Expected only the built-in model");
         using var wave = new SpeechWave(input);
+        using var synthetic = new SpeechWave(formant);
         Guid source = Guid.NewGuid();
+        int stressMatches = 0;
+        var failures = new List<string>();
+        static bool Timed(IReadOnlyList<RecorderPhrase> rows, Guid id, double duration) =>
+            rows.All(p => p.SourceId == id && p.Start >= 0 && p.Start < p.End && p.End <= duration + 0.001);
         foreach (var name in new[] { "tiny", "giga", "gigaMultilingual" })
         {
             if (name != "tiny")
@@ -73,10 +78,22 @@ internal static class ModelReleaseTests
             }
             var result = await speech.RecognizeAsync(input, source, name, ct: ct);
             string text = string.Join(" ", result.Select(p => p.Text));
-            Check(text.Count(ch => ch is >= 'А' and <= 'я') >= 8 && result.Count > 0 &&
-                  result.All(p => p.SourceId == source && p.Start >= 0 && p.Start < p.End && p.End <= wave.Duration + 0.001),
-                $"No Russian transcript or invalid phrase timing for {name}");
-            Console.WriteLine($"PASS offline {name}, Russian synthetic voice, {result.Count} timed phrases");
+            string[] keywords = ["планиру", "поезд", "билет", "покупа", "завтра"];
+            int matches = keywords.Count(word => text.Contains(word, StringComparison.OrdinalIgnoreCase));
+            if (matches < 3 || !Timed(result, source, wave.Duration))
+                failures.Add($"{name} missed the Russian control or returned invalid timestamps");
+            Console.WriteLine($"Russian control {name} matched_keywords={matches}/{keywords.Length} phrases={result.Count}");
+
+            // Keep the difficult eSpeak sample even when a model filters out
+            // the formant-synthesized voice. Report it separately from the
+            // natural-sounding control, which every model must recognize.
+            var other = await speech.RecognizeAsync(formant, source, name, ct: ct);
+            Check(Timed(other, source, synthetic.Duration), "Invalid stress sample timing");
+            bool recognized = other.Sum(p => p.Text.Count(ch => ch is >= 'А' and <= 'я')) >= 8;
+            if (recognized) stressMatches++;
+            else if (name != "giga") failures.Add($"{name} stopped detecting Russian on the formant sample");
+            else Console.WriteLine("INFO GigaAM v4 filtered out the synthetic eSpeak voice");
+            Console.WriteLine($"Formant sample {name} russian_words={(recognized ? "detected" : "not_detected")} phrases={other.Count}");
         }
         await speech.RemoveModelAsync("giga", ct);
         Check(speech.AvailableModels.SequenceEqual(["tiny", "gigaMultilingual"]), "Shared runtime removed early");
@@ -84,6 +101,8 @@ internal static class ModelReleaseTests
         Check(speech.AvailableModels.SequenceEqual(["tiny"]) && !Directory.EnumerateDirectories(models).Any(),
             "Model files left behind");
         Console.WriteLine("PASS removal of both models and their shared Windows runtime");
+        Check(failures.Count == 0, string.Join("; ", failures));
+        Console.WriteLine($"PASS Russian control 3/3. Formant stress sample {stressMatches}/3.");
     }
 
     private static async Task Speakers(string root, string dialogue, CancellationToken ct)

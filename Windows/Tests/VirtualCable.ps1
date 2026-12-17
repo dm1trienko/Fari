@@ -59,15 +59,12 @@ try {
 # The Server image has no interactive microphone prompt. This is the only
 # job with an input. Double-check the signed virtual devices before configuring
 # the test VM, and don't override any existing administrator policy.
-$endpoints = @()
-for ($attempt = 0; $attempt -lt 20; $attempt++) {
-    $endpoints = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='AudioEndpoint' AND Present=TRUE")
-    if ($endpoints.Count -ge 2) { break }
-    Start-Sleep -Milliseconds 500
-}
-if ($endpoints.Count -lt 2 -or @($endpoints | Where-Object { $_.Name -notlike 'CABLE *(VB-Audio Virtual Cable)' }).Count -gt 0) {
-    throw 'Only the temporary VB-CABLE endpoints are allowed.'
-}
+# Validate the actual active Core Audio endpoints twice, here and just before
+# recording. WMI's PnP description need not equal the endpoint friendly name.
+& "$PSScriptRoot\bin\Release\net10.0\Fari.Tests.exe" --inspect-cable
+if ($LASTEXITCODE -ne 0) { throw 'Expected only the verified virtual cable endpoints' }
+& "$PSScriptRoot\DeviceCheck\bin\Release\net10.0\Fari.DeviceCheck.exe" --test-app
+if ($LASTEXITCODE -ne 0) { throw 'Independent application loopback signal missing' }
 $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
 $value = 'LetAppsAccessMicrophone'
 $created = -not (Test-Path -LiteralPath $key)

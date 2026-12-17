@@ -88,12 +88,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get install -y --no-install-recommends espeak-ng sox libsox-fmt-base
+          sudo apt-get install -y --no-install-recommends espeak-ng rhvoice rhvoice-russian sox libsox-fmt-base
           espeak-ng -v en-us -s 150 -w test-en.wav "The meeting starts tomorrow morning. We bought two tickets for the train."
           sox -D test-en.wav -r 48000 -b 16 -c 1 media-drop/fixture.wav gain -3
           espeak-ng -v ru -s 140 -w test-ru.wav "Доброе утро. Сегодня мы встречаемся в понедельник в десять часов. Проверьте запись и сохраните файл."
           espeak-ng -v en-us+f3 -s 155 -w test-second.wav "The microphone is ready. Could you please check the sound and save our recording?"
-          sox -D test-ru.wav -r 48000 -b 16 -c 1 media-drop/russian.wav gain -3
+          sox -D test-ru.wav -r 48000 -b 16 -c 1 media-drop/formant.wav gain -3
+          printf '%s\n' 'Мы планируем поездку на поезде. Билеты на поезд покупаем завтра.' | RHVoice-test -p Elena -o control.wav
+          sox -D control.wav -r 48000 -b 16 -c 1 media-drop/russian.wav gain -3
           sox -D test-ru.wav first.wav pad 0 0.8
           sox -D first.wav test-second.wav -r 48000 -b 16 -c 1 media-drop/dialogue.wav gain -3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -172,7 +174,7 @@ jobs:
         run: |
           $package = Get-Item dist/windows/Fari-*-Windows-x64.zip
           if (@($package).Count -ne 1) { throw 'Expected one Windows x64 portable archive.' }
-          & ./.build/win/release/tests/Fari.Tests.exe --test-models $package.FullName .build/win/russian.wav .build/win/dialogue.wav
+          & ./.build/win/release/tests/Fari.Tests.exe --test-models $package.FullName .build/win/russian.wav .build/win/formant.wav .build/win/dialogue.wav
           if ($LASTEXITCODE -ne 0) { throw "Windows model checks failed ($LASTEXITCODE)." }
           'Portable archive passed optional model installation, offline transcription, speaker labels and cleanup.' >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
