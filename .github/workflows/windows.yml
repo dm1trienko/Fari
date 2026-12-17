@@ -235,3 +235,29 @@ jobs:
           path: .build/win/release/screens/
           if-no-files-found: warn
           retention-days: 7
+
+  upgrade:
+    name: Keep transcripts and settings across x64, x86 and back
+    needs: desktop
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/windows/'))
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Fari-Windows-*
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-media-x86
+          path: dist/windows-media-x86
+      - name: Install x64, switch to x86, return to x64 and verify saved transcripts after removal
+        run: python Windows/Packaging/SwitchTests.py

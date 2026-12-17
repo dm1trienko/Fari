@@ -88,9 +88,10 @@ public static partial class RecordingTests
             {
                 Select(Command, (nint)id);
                 Select(InitPopup, options);
-                Check(Enabled(), "VB-CABLE loopback did not turn on");
+                // The driver applies this change on the next launch. Require
+                // the actual tone in both saved WAVs after the device restart.
+                Console.WriteLine($"VB-CABLE loopback before device restart={Enabled()}");
             }
-            Console.WriteLine("VB-CABLE loopback streaming enabled");
             return;
         }
         throw new InvalidOperationException("VB-CABLE loopback option missing");
@@ -120,20 +121,19 @@ public static partial class RecordingTests
         Console.WriteLine($"VB-CABLE notification: {info}");
         Check(info == "The change will take effect on next launch... You may reboot your computer.",
             "unrecognized VB-CABLE message");
-        const int Ok = 1, Cancel = 2, Yes = 6, No = 7;
-        nint confirm = GetDlgItem(popup, Ok);
-        Check(GetDlgItem(popup, Cancel) == 0 && GetDlgItem(popup, No) == 0 && GetDlgItem(popup, Yes) == 0,
-            "ambiguous VB-CABLE notice");
-        Check(confirm != 0 && SendMessageTimeoutW(confirm, 0x00F5, 0, 0, 2, 2500, out _) != 0,
-            "VB-CABLE notification was not acknowledged");
+        // Dismiss the informational window itself. MessageBox can also
+        // create hidden button controls, so never guess a button by ID.
+        const uint Close = 0x10;
+        Check(SendMessageTimeoutW(popup, Close, 0, 0, 2, 2500, out _) != 0,
+            "VB-CABLE notification did not close");
         panel.WaitForInputIdle(3000);
+        Check(GetLastActivePopup(owner) != popup, "VB-CABLE notification is still open");
     }
 
     private delegate bool VisitChild(nint child, nint unused);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint window, VisitChild visit, nint data);
     [DllImport("user32.dll")] private static extern nint GetLastActivePopup(nint owner);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
-    [DllImport("user32.dll")] private static extern nint GetDlgItem(nint window, int id);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(nint child);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int GetClassNameW(nint window, StringBuilder name, int length);
