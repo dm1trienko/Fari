@@ -163,14 +163,15 @@ def stage_apps(args, main: Path, device: Path) -> None:
             if file.suffix.lower() in {".dll", ".exe"}:
                 validate_executable(file)
     notice = "licenses/Sherpa-Diarization-NOTICE.txt"
-    (main / notice).write_text((ROOT / notice).read_text(encoding="utf-8")
-                               .replace("SpeakerDiarization.swift", "SpeakerService.cs"), encoding="utf-8")
+    text = (ROOT / notice).read_text(encoding="utf-8").replace("SpeakerDiarization.swift", "SpeakerService.cs")
+    (main / notice).write_bytes(text.encode("utf-8"))
 
 
 def archive(folder: Path, out: Path) -> None:
     seen = set()
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=7) as package:
-        for path in sorted(folder.rglob("*")):
+        # Path's native sort order differs between Windows and Unix.
+        for path in sorted(folder.rglob("*"), key=lambda p: p.relative_to(folder).as_posix()):
             if path.is_dir():
                 continue
             regular(path)

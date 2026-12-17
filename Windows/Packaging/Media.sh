@@ -43,6 +43,7 @@ src="$cache/ffmpeg-$FFMPEG_VERSION"
 flags=(
     --arch=x86_64 --target-os=mingw32 --enable-cross-compile --cross-prefix=x86_64-w64-mingw32-
     --cc=x86_64-w64-mingw32-clang --cxx=x86_64-w64-mingw32-clang++
+    --extra-ldflags=-Wl,--no-insert-timestamp
     --disable-autodetect --enable-static --disable-shared --disable-nonfree --disable-gpl --disable-version3
     --disable-network --disable-doc --disable-debug --disable-avdevice --disable-ffplay --disable-x86asm
     --disable-hwaccels --disable-everything --disable-iconv --enable-protocol=file,pipe,fd

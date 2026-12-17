@@ -4,6 +4,7 @@ RequestExecutionLevel user
 ManifestSupportedOS Win10
 ManifestDPIAware true
 CRCCheck force
+SetDateSave off
 SetCompressor /SOLID lzma
 SetCompressorDictSize 16
 !include "payload.nsh"
