@@ -167,9 +167,20 @@ public static class StyleTests
         await File.WriteAllTextAsync(partial, "test");
         string unrelated = Path.Combine(folder, "keep.txt");
         await File.WriteAllTextAsync(unrelated, "test");
-        Check(editor.HasFiles && !editor.Installed, "partial download is not installed");
-        await editor.RemoveAsync();
-        Check(!File.Exists(partial) && File.Exists(unrelated), "remove only managed model files");
+        if (TranscriptModels.TinyOnly)
+        {
+            Check(!editor.HasFiles && !editor.Installed, "x86 exposed x64 editor files");
+            await Expected<InvalidOperationException>(() => editor.InstallAsync(new Progress<double>()));
+            await Expected<InvalidOperationException>(() => editor.RemoveAsync());
+            Check(File.ReadAllText(partial) == "test" && Directory.EnumerateFiles(folder).Count() == 2,
+                "x86 touched shared editor storage");
+        }
+        else
+        {
+            Check(editor.HasFiles && !editor.Installed, "partial download is not installed");
+            await editor.RemoveAsync();
+            Check(!File.Exists(partial) && File.Exists(unrelated), "remove only managed model files");
+        }
         editor.Dispose();
         await Expected<ObjectDisposedException>(() => editor.RemoveAsync());
     }

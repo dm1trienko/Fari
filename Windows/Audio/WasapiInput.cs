@@ -6,13 +6,13 @@ using NAudio.Wave;
 namespace Fari;
 
 [SupportedOSPlatform("windows")]
-internal sealed class WasapiInput(RecorderSource source, Action<AudioPacket> receive, Action<string> failed)
+internal sealed class WasapiInput(CapturePlan plan, CaptureTiming timing, Action<AudioPacket> receive, Action<string> failed)
     : WasapiWorker(failed)
 {
-    internal static async Task<WasapiInput> Start(RecorderSource source, Action<AudioPacket> receive,
+    internal static async Task<WasapiInput> Start(CapturePlan plan, CaptureTiming timing, Action<AudioPacket> receive,
         Action<string> failed, CancellationToken ct)
     {
-        var input = new WasapiInput(source, receive, failed);
+        var input = new WasapiInput(plan, timing, receive, failed);
         await input.Begin(ct).ConfigureAwait(false);
         return input;
     }
@@ -20,7 +20,6 @@ internal sealed class WasapiInput(RecorderSource source, Action<AudioPacket> rec
     protected override void Run(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var plan = CapturePlan.For(source, WindowsAudioPlatform.ProcessLoopbackSupported);
         var flow = plan.Microphone ? DataFlow.Capture : DataFlow.Render;
         using var devices = new MMDeviceEnumerator();
         using var device = plan.Process ? null : WindowsAudioCatalog.Open(devices, flow, plan.EndpointUid);
@@ -36,7 +35,7 @@ internal sealed class WasapiInput(RecorderSource source, Action<AudioPacket> rec
             ExcludedApp = plan.System ? plan.AppUid : null,
             ForbidPlayback = plan.System && (!plan.Process || plan.AppUid != null)
         });
-        using var signal = new AutoResetEvent(false);
+        using var signal = timing.EventDriven ? new AutoResetEvent(false) : null;
         using var client = plan.Process
             ? ProcessLoopback.Open(target?.Node.Pid ?? Environment.ProcessId, plan.System, ct)
             : device!.AudioClient;
@@ -45,25 +44,22 @@ internal sealed class WasapiInput(RecorderSource source, Action<AudioPacket> rec
         // for the process endpoint where GetMixFormat may return E_NOTIMPL.
         int channels = plan.Microphone ? 1 : 2;
         var format = new WaveFormat(AudioClock.Rate, 16, channels);
-        var flags = AudioClientStreamFlags.AutoConvertPcm | AudioClientStreamFlags.SrcDefaultQuality |
-                    AudioClientStreamFlags.EventCallback;
-        if (!plan.Microphone) flags |= AudioClientStreamFlags.Loopback;
-        client.Initialize(AudioClientShareMode.Shared, flags, 0, 0, format, Guid.Empty);
+        client.Initialize(AudioClientShareMode.Shared, timing.Flags, timing.BufferDuration, 0, format, Guid.Empty);
         var capture = client.AudioCaptureClient;
-        client.SetEventHandle(signal.SafeWaitHandle.DangerousGetHandle());
+        if (signal != null) client.SetEventHandle(signal.SafeWaitHandle.DangerousGetHandle());
         ct.ThrowIfCancellationRequested();
         WindowsProcessCatalog.VerifyAlive(process);
         client.Start();
         try
         {
             Ready();
-            WaitHandle[] handles = [ct.WaitHandle, signal];
+            WaitHandle[] handles = signal == null ? [ct.WaitHandle] : [ct.WaitHandle, signal];
             var decoder = new CaptureDecoder(channels);
             var watch = new CaptureWatch(AudioClock.Now);
             double checkAt = 0, renderCheck = 0;
             while (!ct.IsCancellationRequested)
             {
-                if (WaitHandle.WaitAny(handles, 100) == 0) break;
+                if (WaitHandle.WaitAny(handles, timing.WaitMilliseconds) == 0) break;
                 WindowsProcessCatalog.VerifyAlive(process);
                 double now = AudioClock.Now;
                 if (device != null && now >= checkAt)
@@ -106,8 +102,25 @@ internal sealed class WasapiInput(RecorderSource source, Action<AudioPacket> rec
     }
 }
 
+internal readonly record struct CaptureTiming(AudioClientStreamFlags Flags, long BufferDuration, int WaitMilliseconds)
+{
+    internal bool EventDriven => Flags.HasFlag(AudioClientStreamFlags.EventCallback);
+}
+
 internal readonly record struct CapturePlan(bool Microphone, bool System, bool Process, string? EndpointUid, string? AppUid)
 {
+    internal CaptureTiming Timing(bool loopbackEvents)
+    {
+        var flags = AudioClientStreamFlags.AutoConvertPcm | AudioClientStreamFlags.SrcDefaultQuality;
+        if (!Microphone) flags |= AudioClientStreamFlags.Loopback;
+        // Before Windows 10 1703, loopback clients receive no buffer-ready
+        // events. Request 100 ms of shared storage and drain it every 10 ms.
+        // The normal event path requires both Initialize durations to be zero.
+        if (System && !Process && !loopbackEvents)
+            return new(flags, 100 * TimeSpan.TicksPerMillisecond, 10);
+        return new(flags | AudioClientStreamFlags.EventCallback, 0, 100);
+    }
+
     internal static CapturePlan For(RecorderSource source, bool processLoopback)
     {
         if (source.Redirect) throw new NotSupportedException(AudioRoutes.Redirect);

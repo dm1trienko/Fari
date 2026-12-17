@@ -19,6 +19,7 @@ public sealed class AudioJobs(MediaTools media, SpeechService speech, SpeakerSer
     public async Task<IReadOnlyList<RecorderPhrase>> FileAsync(string file, string model, IProgress<double> progress,
         CancellationToken ct, bool identify = false, Guid? id = null)
     {
+        TranscriptModels.Validate(model, identify);
         if (identify && !speakers.Installed) throw new InvalidOperationException("Сначала загрузи модуль голосов в настройках.");
         Directory.CreateDirectory(temporary);
         var path = Path.Combine(temporary, Guid.NewGuid().ToString("N") + ".wav");
@@ -126,6 +127,7 @@ public sealed class AudioJobs(MediaTools media, SpeechService speech, SpeakerSer
         IReadOnlySet<Guid>? selected, bool smartName, bool separateSpeakers, bool convert,
         IProgress<double> progress, CancellationToken ct)
     {
+        if (model != null) TranscriptModels.Validate(model, separateSpeakers);
         var item = library.Update(id, s =>
         {
             s.Pending = new RecorderPreparation { Convert = convert, Model = model, SmartName = smartName, Speakers = separateSpeakers };

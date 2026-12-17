@@ -185,11 +185,21 @@ def main():
         run(sys.executable, PROJECT / "Windows/Packaging/TinyASR.py", "--output", assets,
             *(["--mac-native"] if MAC else []))
     artifacts = work / "artifacts"
-    run("dotnet", "build", HERE / "SpeechQuality.csproj", "-c", "Release", "--artifacts-path", artifacts,
-        f"-p:BaseIntermediateOutputPath={artifacts / 'obj'}{os.sep}")
+    project = HERE / "SpeechQuality.csproj"
+    intermediate = f"-p:BaseIntermediateOutputPath={artifacts / 'obj'}{os.sep}"
+    if os.name == "nt":
+        arch = os.environ.get("FARI_ARCH", "x64")
+        if arch not in ("x86", "x64"):
+            parser.error("Use FARI_ARCH=x86 or x64")
+        run("dotnet", "publish", project, "-r", f"win-{arch}", "--self-contained", "true",
+            "-c", "Release", intermediate, "-o", artifacts / "quality", cwd=HERE)
+        runner = [artifacts / "quality/SpeechQuality.exe"]
+    else:
+        run("dotnet", "build", project, "-c", "Release", "--artifacts-path", artifacts, intermediate)
+        runner = ["dotnet", artifacts / "bin/SpeechQuality/release/SpeechQuality.dll"]
     logs = [work / "managed.jsonl"]
     with logs[0].open("wb") as output:
-        run("dotnet", artifacts / "bin/SpeechQuality/release/SpeechQuality.dll", assets, directory,
+        run(*runner, assets, directory,
             *(["--stress"] if args.stress else []), *(args.modes or []), stdout=output)
     if args.swift:
         mac_comparison(work, directory, assets, find_ffmpeg(args.ffmpeg))

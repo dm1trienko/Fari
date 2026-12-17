@@ -183,7 +183,7 @@ internal sealed partial class SessionHost : IStudioHost, ISettingsHost, IAutomat
             try { foreach (var e in platform.Apply(Pref.Automation)) startupNotices.Enqueue(e); }
             catch (Exception ex) { startupNotices.Enqueue(ex.Message); }
         }
-        if (!AvailableModels.Contains(Pref.Model) && AvailableModels.Contains("tiny"))
+        if (!AvailableModels.Contains(Model) && AvailableModels.Contains("tiny"))
         {
             Pref.Model = "tiny";
             startupNotices.Enqueue("Выбранная модель недоступна. Для распознавания используется TinyASR.");
@@ -463,7 +463,7 @@ internal sealed partial class SessionHost : IStudioHost, ISettingsHost, IAutomat
         var plan = new RecorderPreparation
         {
             Model = settings.AutoTranscribe && item.Tracks.Any(t => t.Duration > 0 && t.Source.Transcribe) ? Model : null,
-            SmartName = settings.SmartName, Speakers = Pref.AutoSpeakers && SpeakersInstalled, Convert = true
+            SmartName = settings.SmartName, Speakers = AutoSpeakers && SpeakersInstalled, Convert = true
         };
         if (item.Interrupted) { plan.Model = null; plan.Convert = false; }
         if (plan.Convert || plan.Model != null)

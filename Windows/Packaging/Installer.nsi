@@ -20,7 +20,7 @@ SetCompressorDictSize 16
 !define MUI_UNICON "Fari.ico"
 
 Name "Fari"
-BrandingText "Fari ${FARI_VERSION} · x64"
+BrandingText "Fari ${FARI_VERSION} · ${FARI_ARCH}"
 OutFile "FariPackage.exe"
 InstallDir "$LOCALAPPDATA\Programs\Fari"
 VIProductVersion "${FARI_VERSION}.0"
@@ -47,8 +47,13 @@ LangString Welcome ${LANG_ENGLISH} "Fari ${FARI_VERSION} will be installed for y
 LangString Welcome ${LANG_RUSSIAN} "Fari ${FARI_VERSION} будет установлен для твоей учетной записи.$\r$\n$\r$\n$INSTDIR$\r$\n$\r$\nПеред обновлением закрой Fari. Записи и настройки сохранятся."
 LangString Busy ${LANG_ENGLISH} "Close Fari, including its tray icon, and retry. If another setup is running, wait for it to finish."
 LangString Busy ${LANG_RUSSIAN} "Закрой Fari через значок в трее и повтори попытку. Если уже идет установка, дождись ее завершения."
+!if "${FARI_ARCH}" == "x86"
+LangString Platform ${LANG_ENGLISH} "Fari x86 requires Windows 10 version 1607 or later."
+LangString Platform ${LANG_RUSSIAN} "Для Fari x86 нужна Windows 10 версии 1607 или новее."
+!else
 LangString Platform ${LANG_ENGLISH} "Fari requires 64-bit Windows 10 version 1607 or later."
 LangString Platform ${LANG_RUSSIAN} "Для Fari нужна 64-разрядная Windows 10 версии 1607 или новее."
+!endif
 LangString NotOwned ${LANG_ENGLISH} "Fari could not verify the previous installation. Check $INSTDIR and try again. Your files have been kept."
 LangString NotOwned ${LANG_RUSSIAN} "Не удалось проверить прежнюю установку Fari. Проверь папку $INSTDIR и повтори попытку. Твои файлы сохранены."
 LangString Occupied ${LANG_ENGLISH} "The destination already contains files.$\r$\n$INSTDIR$\r$\n$\r$\nMove any files you want to keep to another folder before installing Fari."
@@ -94,7 +99,9 @@ Var OldLanguage
 
 Function .onInit
   SetShellVarContext current
-  SetRegView 64
+  ${If} ${RunningX64}
+    SetRegView 64
+  ${EndIf}
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Fari"
   IfSilent done
   !insertmacro MUI_LANGDLL_DISPLAY
@@ -103,7 +110,9 @@ FunctionEnd
 
 Function un.onInit
   SetShellVarContext current
-  SetRegView 64
+  ${If} ${RunningX64}
+    SetRegView 64
+  ${EndIf}
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Fari"
   ReadRegStr $0 HKCU "${ARP}" "FariLanguage"
   ${If} $0 == "${LANG_RUSSIAN}"
@@ -202,6 +211,7 @@ Function ${PREFIX}Prepare
   ${IfNot} ${AtLeastBuild} 14393
     !insertmacro StopWith 4 Platform
   ${EndIf}
+!if "${FARI_ARCH}" == "x64"
   ${IfNot} ${IsNativeAMD64}
     ; Windows 11 on Arm may expose an x64 user-mode emulator. Require
     ; explicit OS support for running this particular x64 payload.
@@ -215,6 +225,7 @@ Function ${PREFIX}Prepare
       !insertmacro StopWith 4 Platform
     ${EndIf}
   ${EndIf}
+!endif
   ; Hold the name for the entire transaction so Fari cannot start midway.
   lock:
     System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Local\Fari.Desktop.Instance") p.r0 ?e'

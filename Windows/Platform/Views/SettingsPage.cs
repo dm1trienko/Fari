@@ -291,6 +291,14 @@ public sealed partial class SettingsPage : UserControl
             Stack(8, Heading("Оформление"), theme),
             Switch("Сворачивать в трей", "Закрытие окна оставит Fari доступной в области уведомлений.",
                 "tray", host.CloseToTray, value => host.CloseToTray = value));
+        var input = InputPanel();
+        var storage = DictationStoragePanel();
+        if (TranscriptModels.TinyOnly)
+        {
+            var local = Note("Звук и текст обрабатываются на этом компьютере.");
+            return multipleColumns ? Columns(Stack(18, appearance, local), Stack(18, input, storage))
+                : Stack(18, input, storage, appearance, local);
+        }
         var style = host.Style.Style switch
         {
             TranscriptStyle.Clean => "Чистовая диктовка", TranscriptStyle.Personal => "Мой стиль", _ => "Исходный текст"
@@ -298,8 +306,6 @@ public sealed partial class SettingsPage : UserControl
         var text = Group("Стиль текста",
             Setting("Диктовки и расшифровки", style, Action("Настроить", "styles", host.OpenStyles, Symbol.Text)));
         var privacy = Note("Звук и текст обрабатываются на этом компьютере. Интернет нужен для загрузки дополнительных моделей.");
-        var input = InputPanel();
-        var storage = DictationStoragePanel();
         return multipleColumns ? Columns(Stack(18, appearance, text, privacy), Stack(18, input, storage))
             : Stack(18, input, storage, appearance, text, privacy);
     }

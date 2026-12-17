@@ -5,6 +5,12 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 . scripts/ffmpeg-source.conf
 out="${1:?Pass the destination directory}"
+case "${FARI_ARCH:-x64}" in
+    x64) cpu=x86_64 ;;
+    x86) cpu=i686 ;;
+    *) echo "Use FARI_ARCH=x86 or x64" >&2; exit 1 ;;
+esac
+prefix="$cpu-w64-mingw32-"
 mkdir -p "$out"/{Media,licenses}
 out=$(cd "$out" && pwd)
 cache="$root/.build/win/media"
@@ -34,15 +40,15 @@ if [ -f "$root/vendor/ffmpeg/$archive" ]; then
     cp "$root/vendor/ffmpeg/$archive" "$archive"
 fi
 fetch "$FFMPEG_SOURCE_URL" "$archive" "$FFMPEG_SHA256"
-if [ ! -x "$llvm/bin/x86_64-w64-mingw32-clang" ]; then tar -xf "$llvm.tar.xz"; fi
+if [ ! -x "$llvm/bin/${prefix}clang" ]; then tar -xf "$llvm.tar.xz"; fi
 if [ ! -x "ffmpeg-$FFMPEG_VERSION/configure" ]; then tar -xf "ffmpeg-$FFMPEG_VERSION.tar.xz"; fi
 export PATH="$cache/$llvm/bin:$PATH"
-mkdir -p build
-cd build
+mkdir -p "build-$cpu"
+cd "build-$cpu"
 src="$cache/ffmpeg-$FFMPEG_VERSION"
 flags=(
-    --arch=x86_64 --target-os=mingw32 --enable-cross-compile --cross-prefix=x86_64-w64-mingw32-
-    --cc=x86_64-w64-mingw32-clang --cxx=x86_64-w64-mingw32-clang++
+    --arch="$cpu" --target-os=mingw32 --enable-cross-compile --cross-prefix="$prefix"
+    --cc="${prefix}clang" --cxx="${prefix}clang++"
     --extra-ldflags=-Wl,--no-insert-timestamp
     --disable-autodetect --enable-static --disable-shared --disable-nonfree --disable-gpl --disable-version3
     --disable-network --disable-doc --disable-debug --disable-avdevice --disable-ffplay --disable-x86asm
@@ -57,7 +63,7 @@ flags=(
 "$src/configure" "${flags[@]}" >configure.log 2>&1 || { tail -50 configure.log; exit 1; }
 make -j"${FARI_BUILD_JOBS:-4}" ffmpeg.exe ffprobe.exe >build.log 2>&1 || { tail -60 build.log; exit 1; }
 for name in ffmpeg ffprobe; do
-    x86_64-w64-mingw32-strip "$name.exe" -o "$out/Media/$name.exe"
+    "${prefix}strip" "$name.exe" -o "$out/Media/$name.exe"
     test -s "$out/Media/$name.exe"
 done
 cp "$src/COPYING.LGPLv2.1" "$out/licenses/FFmpeg-LGPL-2.1.txt"

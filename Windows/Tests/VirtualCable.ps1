@@ -61,9 +61,9 @@ try {
 # the test VM, and don't override any existing administrator policy.
 # Validate the actual active Core Audio endpoints twice, here and just before
 # recording. WMI's PnP description need not equal the endpoint friendly name.
-& "$PSScriptRoot\bin\Release\net10.0\Fari.Tests.exe" --inspect-cable
+& "$env:GITHUB_WORKSPACE\.build\win\release\tests\Fari.Tests.exe" --inspect-cable
 if ($LASTEXITCODE -ne 0) { throw 'Expected only the verified virtual cable endpoints' }
-& "$PSScriptRoot\DeviceCheck\bin\Release\net10.0\Fari.DeviceCheck.exe" --test-app
+& "$env:GITHUB_WORKSPACE\.build\win\release\device\Fari.DeviceCheck.exe" --test-app
 if ($LASTEXITCODE -ne 0) { throw 'Independent application loopback signal missing' }
 $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
 $value = 'LetAppsAccessMicrophone'

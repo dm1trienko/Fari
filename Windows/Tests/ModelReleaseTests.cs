@@ -41,6 +41,11 @@ internal static class ModelReleaseTests
             ZipFile.ExtractToDirectory(portable, path);
             string root = Path.Combine(path, "Fari");
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+            if (TranscriptModels.TinyOnly)
+            {
+                await Speech(root, path, russian, formant, timeout.Token);
+                return;
+            }
             var failures = new List<Exception>();
             foreach (var run in new Func<Task>[]
             {
@@ -74,7 +79,7 @@ internal static class ModelReleaseTests
         var failures = new List<string>();
         static bool Timed(IReadOnlyList<RecorderPhrase> rows, Guid id, double duration) =>
             rows.All(p => p.SourceId == id && p.Start >= 0 && p.Start < p.End && p.End <= duration + 0.001);
-        foreach (var name in new[] { "tiny", "giga", "gigaMultilingual" })
+        foreach (var name in TranscriptModels.Supported)
         {
             if (name != "tiny")
             {
@@ -100,14 +105,18 @@ internal static class ModelReleaseTests
             else Console.WriteLine("INFO GigaAM v4 filtered out the synthetic eSpeak voice");
             Console.WriteLine($"Formant sample {name} russian_words={(recognized ? "detected" : "not_detected")} phrases={other.Count}");
         }
-        await speech.RemoveModelAsync("giga", ct);
-        Check(speech.AvailableModels.SequenceEqual(["tiny", "gigaMultilingual"]), "Shared runtime removed early");
-        await speech.RemoveModelAsync("gigaMultilingual", ct);
-        Check(speech.AvailableModels.SequenceEqual(["tiny"]) && !Directory.EnumerateDirectories(models).Any(),
-            "Model files left behind");
-        Console.WriteLine("PASS removal of both models and their shared Windows runtime");
+        if (!TranscriptModels.TinyOnly)
+        {
+            await speech.RemoveModelAsync("giga", ct);
+            Check(speech.AvailableModels.SequenceEqual(["tiny", "gigaMultilingual"]), "Shared runtime removed early");
+            await speech.RemoveModelAsync("gigaMultilingual", ct);
+            Check(speech.AvailableModels.SequenceEqual(["tiny"]) && !Directory.EnumerateDirectories(models).Any(),
+                "Model files left behind");
+            Console.WriteLine("PASS removal of both models and their shared Windows runtime");
+        }
         Check(failures.Count == 0, string.Join("; ", failures));
-        Console.WriteLine($"PASS Russian control 3/3. Formant stress sample {stressMatches}/3.");
+        int count = TranscriptModels.Supported.Count;
+        Console.WriteLine($"PASS Russian control {count}/{count}. Formant stress sample {stressMatches}/{count}.");
     }
 
     private static async Task Speakers(string root, string dialogue, CancellationToken ct)

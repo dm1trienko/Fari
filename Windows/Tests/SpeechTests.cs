@@ -44,6 +44,19 @@ public static class SpeechTests
             stopped.Cancel();
             await Fails<OperationCanceledException>(() => speech.RecognizeAsync("absent", Guid.Empty, ct: stopped.Token));
             await Fails<OperationCanceledException>(() => speech.InstallModelAsync("giga", ct: stopped.Token));
+            Check(TranscriptModels.TinyOnly == (IntPtr.Size == 4), "Model policy must follow the process on WOW64.");
+            if (TranscriptModels.TinyOnly)
+            {
+                Check(TranscriptModels.Supported.SequenceEqual(["tiny"]) && speech.AvailableModels.All(m => m == "tiny"),
+                    "Unexpected 32-bit model catalog.");
+                foreach (string model in new[] { "giga", "gigaMultilingual" })
+                {
+                    await Fails<InvalidOperationException>(() => speech.RecognizeAsync("absent", Guid.Empty, model));
+                    await Fails<InvalidOperationException>(() => speech.InstallModelAsync(model));
+                    await Fails<InvalidOperationException>(() => speech.RemoveModelAsync(model));
+                }
+                Check(!Directory.Exists(folder), "Blocked operations touched shared model storage.");
+            }
             if (configured == null && !speech.AvailableModels.Contains("tiny"))
             {
                 Console.WriteLine("PASS managed speech. Native integration needs FARI_SPEECH_DIR.");
@@ -57,13 +70,13 @@ public static class SpeechTests
             await Fails<ArgumentOutOfRangeException>(() => speech.RecognizeAsync(silence, Guid.Empty, "../"));
             await Fails<InvalidOperationException>(() => speech.RemoveModelAsync("tiny"));
             Check(!Directory.Exists(folder), "An offline read unexpectedly created model storage.");
-            await TestModelRemoval(root, folder);
+            if (!TranscriptModels.TinyOnly) await TestModelRemoval(root, folder);
             string? fixture = Environment.GetEnvironmentVariable("FARI_SPEECH_WAV");
             if (string.IsNullOrEmpty(fixture) && OperatingSystem.IsWindows()) fixture = await Synthesize(work);
             if (!string.IsNullOrEmpty(fixture)) await RealSpeech(speech, root, fixture, work);
             else Console.WriteLine("Native silent track passed. Set FARI_SPEECH_WAV for the voiced integration test.");
             string? cache = Environment.GetEnvironmentVariable("FARI_SPEECH_RUNTIME_CACHE");
-            if (!string.IsNullOrEmpty(cache)) await TestArchives(root, cache, work);
+            if (!TranscriptModels.TinyOnly && !string.IsNullOrEmpty(cache)) await TestArchives(root, cache, work);
         }
         finally { Directory.Delete(work, recursive: true); }
     }
@@ -293,7 +306,7 @@ public static class SpeechTests
         Console.WriteLine("PASS tinyASR live, file, 16/48 kHz, simultaneous sources, progress, timestamps and cancellation.");
 
         string? models = Environment.GetEnvironmentVariable("FARI_SPEECH_GIGA_MODELS");
-        if (string.IsNullOrEmpty(models)) return;
+        if (TranscriptModels.TinyOnly || string.IsNullOrEmpty(models)) return;
         using var extra = new SpeechService(root, models);
         foreach (string model in new[] { "giga", "gigaMultilingual" })
         {

@@ -27,6 +27,9 @@ public static class Program
         Console.WriteLine($"Fari {RuntimeInformation.FrameworkDescription} {RuntimeInformation.OSDescription} {RuntimeInformation.ProcessArchitecture}");
         try
         {
+            if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FARI_ARCH") is { } target &&
+                !string.Equals(target, RuntimeInformation.ProcessArchitecture.ToString(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Expected a {target} test process.");
             if (args is ["--inspect-cable"])
             {
                 RecordingTests.CheckCable(new WindowsAudioPlatform()).GetAwaiter().GetResult();

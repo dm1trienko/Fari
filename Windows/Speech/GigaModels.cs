@@ -43,6 +43,7 @@ internal sealed partial class GigaModels(string root, string directory)
     private Model Snapshot(string name)
     {
         string key = Id(name);
+        TranscriptModels.RequireOptional();
         using var manifest = JsonDocument.Parse(Verified(Path.Combine(root, "Speech", "giga-manifest.json"), ManifestHash));
         return manifest.RootElement.GetProperty(key).Deserialize<Model>(Json)!;
     }
@@ -55,6 +56,7 @@ internal sealed partial class GigaModels(string root, string directory)
 
     internal bool Available(string name)
     {
+        if (TranscriptModels.TinyOnly) return false;
         try
         {
             if (!File.Exists(Python(RuntimeDir)) || !Owned(RuntimeDir, RuntimeHash)) return false;

@@ -16,7 +16,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from Build import archived_revision
-from Installer import validate_executable, sha256
+from Installer import sha256
+from Target import ARCH, RID, validate_executable
 
 HERE = Path(__file__).resolve().parent
 WINDOWS = HERE.parent
@@ -36,13 +37,19 @@ INTEROP = ["Sources/FariMCP/main.swift"] + [
     ("Models", "Tree", "Store", "Writer", "WriterClock", "WriterWAV", "OutputDSP", "Media", "MediaIntegrity")
 ]
 RESOURCES = [
-    "Media/ffmpeg.exe", "Media/ffprobe.exe", "tinyasr.dll", "tinyasr-avx2.dll", "Speech/TinyGiga-runtime.json",
-    "Speech/silero_vad.onnx", "Speech/en-ru-uk.tzf", "Speech/giga_worker.py", "Speech/giga-manifest.json",
-    "licenses/FFmpeg-LGPL-2.1.txt", "licenses/FFmpeg-NOTICE.txt", "licenses/GigaAM-MIT.txt",
+    "Media/ffmpeg.exe", "Media/ffprobe.exe", "tinyasr.dll",
+    "Speech/silero_vad.onnx", "Speech/en-ru-uk.tzf",
+    "licenses/FFmpeg-LGPL-2.1.txt", "licenses/FFmpeg-NOTICE.txt",
     "licenses/LLVM.txt", "licenses/MinGW-w64-COPYING.txt", "licenses/Rust-stdlib-COPYRIGHT.html",
     "licenses/Silero-VAD-MIT.txt", "licenses/TinyASR-GPL-3.0.txt", "licenses/TinyASR-NOTICE.txt",
     "licenses/TinyASR-README.md",
 ]
+X64_RESOURCES = [
+    "tinyasr-avx2.dll", "Speech/TinyGiga-runtime.json", "Speech/giga_worker.py",
+    "Speech/giga-manifest.json", "licenses/GigaAM-MIT.txt",
+]
+if ARCH == "x64":
+    RESOURCES += X64_RESOURCES
 APP = ["Fari.exe", "Fari.Cli.exe", "av_libglesv2.dll", "libHarfBuzzSharp.dll", "libSkiaSharp.dll"]
 EXCLUDE = {"obj", "bin", "local", "TestResults", "__pycache__", "node_modules"}
 ALLOWED = {".cs", ".csproj", ".md", ".swift", ".props", ".sh", ".py", ".ps1", ".nsi"}
@@ -134,7 +141,11 @@ def dependencies(runtime: Path, dest: Path) -> None:
         copy(runtime / label, dest / "licenses/DotNet" / label)
     copy(ROOT / "LICENSE", dest / "LICENSE.txt")
     for notice in (HERE / "Notices").glob("*.txt"):
-        copy(notice, dest / "licenses/Notices" / notice.name)
+        target = dest / "licenses/Notices" / notice.name
+        copy(notice, target)
+        if ARCH == "x86" and notice.name in {"NOTICE.txt", "SOURCES.txt"}:
+            target.write_bytes(target.read_bytes().replace(b"Windows x64", b"Windows x86")
+                               .replace(b"Runtime.win-x64", b"Runtime.win-x86"))
     regular(dest / "licenses/Notices/NOTICE.txt")
 
 
@@ -162,6 +173,8 @@ def stage_apps(args, main: Path, device: Path) -> None:
         for file in name.rglob("*"):
             if file.suffix.lower() in {".dll", ".exe"}:
                 validate_executable(file)
+    if ARCH == "x86":
+        return
     notice = "licenses/Sherpa-Diarization-NOTICE.txt"
     text = (ROOT / notice).read_text(encoding="utf-8").replace("SpeakerDiarization.swift", "SpeakerService.cs")
     (main / notice).write_bytes(text.encode("utf-8"))
@@ -209,12 +222,12 @@ def make(args) -> None:
         stage_apps(args, main, device)
         artifacts = []
         prefix = "Fari-" + VERSION + "-"
-        for contents, suffix in ((main, "Windows-x64.zip"), (device, "DeviceCheck-x64.zip"),
+        for contents, suffix in ((main, f"Windows-{ARCH}.zip"), (device, f"DeviceCheck-{ARCH}.zip"),
                                  (source, "Windows-source.zip")):
             target = base / (prefix + suffix)
             archive(contents, target)
             artifacts.append(target)
-        installer = base / (prefix + "Setup-x64.exe")
+        installer = base / (prefix + f"Setup-{ARCH}.exe")
         command = [sys.executable, str(HERE / "Installer.py"), "--input", str(main),
                    "--output", str(installer), "--version", VERSION]
         if args.makensis:
@@ -235,7 +248,7 @@ def main() -> None:
     parser.add_argument("--tiny-source", type=Path, default=WORK / "source/vendor/tinyasr")
     parser.add_argument("--media-source", type=Path, default=WORK / "media")
     cache = Path(os.environ.get("NUGET_PACKAGES", Path.home() / ".nuget/packages"))
-    parser.add_argument("--runtime", type=Path, default=cache / "microsoft.netcore.app.runtime.win-x64/10.0.16")
+    parser.add_argument("--runtime", type=Path, default=cache / f"microsoft.netcore.app.runtime.{RID}/10.0.16")
     parser.add_argument("--output", type=Path, default=ROOT / ("dist/windows-" + VERSION))
     parser.add_argument("--makensis", type=Path)
     parser.add_argument("--copy-windows-source", type=Path, help="copy only Windows sources for a unified source archive")

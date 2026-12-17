@@ -10,6 +10,18 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
 {
     internal static readonly StringComparer Uids = StringComparer.OrdinalIgnoreCase;
     public static bool ProcessLoopbackSupported => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348);
+    internal bool ProcessLoopback { get; }
+    internal bool LoopbackEvents { get; }
+
+    public WindowsAudioPlatform() : this(disableProcessLoopback: false) { }
+
+    // Let integration tests exercise older Windows paths on a newer host.
+    // Never enable an API that the OS itself does not support.
+    internal WindowsAudioPlatform(bool disableProcessLoopback, bool disableLoopbackEvents = false)
+    {
+        ProcessLoopback = !disableProcessLoopback && ProcessLoopbackSupported;
+        LoopbackEvents = !disableLoopbackEvents && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063);
+    }
 
     public static RecorderProfile Normalize(RecorderProfile profile)
     {
@@ -68,7 +80,7 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
     }
 
     public Task<AudioDevices> DevicesAsync(CancellationToken ct = default) =>
-        Task.Run(() => OperatingSystem.IsWindows() ? WindowsAudioCatalog.Devices(ct) : AudioDevices.Empty, ct);
+        Task.Run(() => OperatingSystem.IsWindows() ? WindowsAudioCatalog.Devices(ProcessLoopback, ct) : AudioDevices.Empty, ct);
 
     public async Task<IAsyncDisposable> StartInputAsync(RecorderSource source, Action<AudioPacket> receive,
         Action<string> failed, CancellationToken ct = default)
@@ -80,9 +92,10 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
         var copy = source.DeepCopy();
         if (copy.Muted) throw new InvalidOperationException("Сначала включи источник.");
         if (copy.Redirect) throw new NotSupportedException(AudioRoutes.Redirect);
-        if (RouteProblem([copy with { Record = true }], ProcessLoopbackSupported) is { } problem)
+        if (RouteProblem([copy with { Record = true }], ProcessLoopback) is { } problem)
             throw new NotSupportedException(problem);
-        return await WasapiInput.Start(copy, receive, failed, ct).ConfigureAwait(false);
+        var plan = CapturePlan.For(copy, ProcessLoopback);
+        return await WasapiInput.Start(plan, plan.Timing(LoopbackEvents), receive, failed, ct).ConfigureAwait(false);
     }
 
     public async Task<IAudioOutput> StartOutputAsync(string uid, Action<string> failed, CancellationToken ct = default)

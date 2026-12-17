@@ -42,11 +42,11 @@ public sealed class FileWorkspace : IDisposable
         Action<string> alert)
     {
         Dispatcher.UIThread.VerifyAccess();
-        this.model = model;
+        this.model = () => TranscriptModels.Preferred(model());
         recognize = recognizeFile;
         Alert = alert;
         archive = new(appDataPath, alert);
-        try { rows = archive.Load(model()); }
+        try { rows = archive.Load(this.model()); }
         catch (Exception ex) { rows = []; alert("Не удалось открыть историю. " + ex.Message); }
     }
 
@@ -98,7 +98,7 @@ public sealed class FileWorkspace : IDisposable
                 if (rows.Any(x => x.Active && string.Equals(x.Source, source, StringComparison.OrdinalIgnoreCase))) continue;
                 var row = new FileTranscript {
                     Name = Path.GetFileName(source), Source = source, Model = model(),
-                    Speakers = Speakers && RecognizeSpeakers != null
+                    Speakers = !TranscriptModels.TinyOnly && Speakers && RecognizeSpeakers != null
                 };
                 if (!Persist(row)) break;
                 rows.Add(row);
@@ -168,7 +168,10 @@ public sealed class FileWorkspace : IDisposable
         if (closing || rows.Find(x => x.Id == id) is not { Active: false, Ready: false } old) return;
         try
         {
-            var row = old with { Model = model(), Error = null, Phase = FilePhase.Waiting, InQueue = true };
+            var row = old with {
+                Model = model(), Speakers = !TranscriptModels.TinyOnly && old.Speakers,
+                Error = null, Phase = FilePhase.Waiting, InQueue = true
+            };
             if (replacement != null && !row.Dictation)
             {
                 string source = MediaTools.FileInput(replacement);
@@ -259,7 +262,8 @@ public sealed class FileWorkspace : IDisposable
                     var phrases = await fn(path, row.Model, progress, token);
                     token.ThrowIfCancellationRequested();
                     var valid = phrases.Where(x => !string.IsNullOrWhiteSpace(x.Text)).Select(x => x with { }).ToArray();
-                    if (valid.Length == 0) throw new InvalidDataException("Речь не распознана. Проверь звук или выбери другую модель.");
+                    if (valid.Length == 0) throw new InvalidDataException(TranscriptModels.TinyOnly
+                        ? "Речь не распознана. Проверь звук." : "Речь не распознана. Проверь звук или выбери другую модель.");
                     if (valid.Any(p => !double.IsFinite(p.Start) || !double.IsFinite(p.End) || p.Start < 0 || p.End < p.Start || p.End > 999999999))
                         throw new InvalidDataException("Модель вернула некорректные таймкоды.");
                     finished = row with {

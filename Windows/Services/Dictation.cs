@@ -50,6 +50,7 @@ public sealed class Dictation(IAudioPlatform platform, SpeechService speech, str
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ct.ThrowIfCancellationRequested();
+        TranscriptModels.Validate(model);
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);

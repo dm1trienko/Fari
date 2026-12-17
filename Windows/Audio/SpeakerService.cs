@@ -58,7 +58,7 @@ public sealed class SpeakerService(string appDataPath) : IDisposable
     {
         get
         {
-            if (invalid) return false;
+            if (TranscriptModels.TinyOnly || invalid) return false;
             try
             {
                 return Owned(Installation) && Files.All(asset =>
@@ -119,6 +119,8 @@ public sealed class SpeakerService(string appDataPath) : IDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         using var tokens = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
         var token = tokens.Token;
+        token.ThrowIfCancellationRequested();
+        TranscriptModels.RequireOptional();
         await gate.WaitAsync(token).ConfigureAwait(false);
         try { return await Task.Run(() => operation(token), token).ConfigureAwait(false); }
         finally { gate.Release(); }

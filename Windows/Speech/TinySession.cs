@@ -38,7 +38,10 @@ internal sealed unsafe class TinySession : IDisposable
         if (OperatingSystem.IsMacOS()) return Path.Combine(root, "libtinyasr.dylib");
         // The managed runtime checks CPU and OS vector support. Never try to
         // load the AVX2 build on an older processor, even as a feature probe.
-        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+        // A 32-bit process may report AVX2 on a 64-bit host. Its only
+        // compatible build is the i686 SSE2 DLL, including under WOW64.
+        if (RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
+            System.Runtime.Intrinsics.X86.Avx2.IsSupported)
         {
             string accelerated = Path.Combine(root, "tinyasr-avx2.dll");
             if (File.Exists(accelerated)) return accelerated;

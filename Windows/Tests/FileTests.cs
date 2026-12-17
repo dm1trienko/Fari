@@ -60,12 +60,35 @@ public static class FileTests
         try
         {
             await QueueAndViews(Path.Combine(root, "queue"));
+            if (TranscriptModels.TinyOnly) await RetrySharedQueue(Path.Combine(root, "shared"));
             await VoiceAndRecovery(Path.Combine(root, "recovery"));
             await Revisions(Path.Combine(root, "style"));
             await FailedCommit(Path.Combine(root, "failure"));
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine("PASS: file queue, cancel, retry, styles, subtitles, history, failed save, recovery and private WAV ownership");
+    }
+
+    private static async Task RetrySharedQueue(string folder)
+    {
+        string file = Wave(folder, "Разговор.wav");
+        var notices = new List<string>();
+        var archive = new FileArchive(folder, notices.Add);
+        var saved = new FileTranscript {
+            Model = "gigaMultilingual", Speakers = true, Name = Path.GetFileName(file),
+            Source = file, Phase = FilePhase.Running
+        };
+        archive.Save(saved);
+        using var ws = new FileWorkspace(folder, () => "gigaMultilingual", (_, model, _, _) =>
+        {
+            Check(model == "tiny", "x86 retried a file with the x64 model");
+            return Task.FromResult<IReadOnlyList<RecorderPhrase>>([new() { Text = "Готово", End = 1 }]);
+        }, notices.Add);
+        Check(ws.Entries.Single() is { Phase: FilePhase.Interrupted, Speakers: true }, "x86 changed the queue without a retry");
+        ws.Retry(saved.Id);
+        await Until(() => !ws.Busy);
+        Check(archive.Load("tiny").Single() is { Ready: true, Model: "tiny", Speakers: false } && notices.Count == 0,
+            "x86 could not retry an interrupted x64 speaker job");
     }
 
     private static async Task QueueAndViews(string folder)
@@ -93,7 +116,7 @@ public static class FileTests
             finally { concurrent--; }
         }
         using var ws = new FileWorkspace(folder, () => model, Recognize, notices.Add);
-        ws.RecognizeSpeakers = Recognize;
+        if (!TranscriptModels.TinyOnly) ws.RecognizeSpeakers = Recognize;
         ws.EditText = (text, _) => Task.FromResult("Новая версия. " + text);
         (string, double)? heard = null;
         bool playing = false;
@@ -126,11 +149,13 @@ public static class FileTests
         {
             Layout();
             Snapshot("empty");
-            Find<CheckBox>("fari.files.speakers").IsChecked = true;
+            if (!TranscriptModels.TinyOnly) Find<CheckBox>("fari.files.speakers").IsChecked = true;
+            else Check(!window.GetVisualDescendants().OfType<CheckBox>()
+                .Any(c => AutomationProperties.GetAutomationId(c) == "fari.files.speakers"), "x86 offered diarization");
             ws.Add([first, second, first, third]);
             await Until(() => ws.Progress >= .37);
             Layout();
-            Check(ws.Entries.Count == 3 && ws.Entries[0].Speakers, "Duplicate queue row or lost diarization request");
+            Check(ws.Entries.Count == 3 && ws.Entries[0].Speakers == !TranscriptModels.TinyOnly, "Duplicate queue row or lost diarization request");
             var firstId = ws.Entries[0].Id;
             var secondId = ws.Entries[1].Id;
             var thirdId = ws.Entries[2].Id;
@@ -149,7 +174,7 @@ public static class FileTests
             ws.Retry(secondId);
             ws.Retry(thirdId);
             await Until(() => !ws.Busy);
-            Check(maximum == 1 && ws.Entries.All(x => x.Ready && x.Model == model), "Parallel queue or wrong retry model");
+            Check(maximum == 1 && ws.Entries.All(x => x.Ready && x.Model == (TranscriptModels.TinyOnly ? "tiny" : model)), "Parallel queue or wrong retry model");
             var row = ws.Entries[0];
             await ws.EditAsync(row.Id);
             var revised = ws.Entries[0];

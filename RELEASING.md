@@ -1,6 +1,6 @@
 # Обновления Fari
 
-Для Windows x64 действует [отдельный процесс сборки и проверок](Windows/BUILD.md). Установщик и ZIP для Windows не входят в appcast. Инструкции ниже относятся к macOS.
+Для Windows x86 и x64 действует [отдельный процесс сборки и проверок](Windows/BUILD.md). Установщик и ZIP для Windows не входят в appcast. Инструкции ниже относятся к macOS.
 
 Fari читает [appcast последнего стабильного релиза](https://github.com/dm1trienko/Fari/releases/latest/download/appcast.xml). Appcast ссылается на DMG конкретного тега. Репозиторий и оба файла должны открываться без входа в GitHub.
 

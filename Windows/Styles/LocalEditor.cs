@@ -50,6 +50,7 @@ public sealed class LocalEditor : IDisposable
     {
         get
         {
+            if (TranscriptModels.TinyOnly) return false;
             try
             {
                 return new FileInfo(Marker) is { Exists: true, Length: 129 } && File.ReadAllText(Marker) == Stamp &&
@@ -60,8 +61,8 @@ public sealed class LocalEditor : IDisposable
         }
     }
 
-    public bool HasFiles => File.Exists(Marker) || new[] { Model, X64, Arm64 }
-        .Any(x => File.Exists(PathFor(x)) || File.Exists(PathFor(x) + ".part"));
+    public bool HasFiles => !TranscriptModels.TinyOnly && (File.Exists(Marker) || new[] { Model, X64, Arm64 }
+        .Any(x => File.Exists(PathFor(x)) || File.Exists(PathFor(x) + ".part")));
 
     public Task InstallAsync(IProgress<double> progress, CancellationToken ct = default) =>
         Run(async token =>
@@ -164,6 +165,8 @@ public sealed class LocalEditor : IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, ct);
+        linked.Token.ThrowIfCancellationRequested();
+        TranscriptModels.RequireOptional();
         await busy.WaitAsync(linked.Token).ConfigureAwait(false);
         try
         {

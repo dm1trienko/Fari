@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace Fari.Tests;
@@ -11,6 +12,7 @@ public static class PlatformTests
 
     public static async Task Run()
     {
+        NativeLayout();
         Hotkeys();
         RegistrationConflicts();
         Resume();
@@ -20,6 +22,24 @@ public static class PlatformTests
         CoexistingCopies();
         LocalPathProbe();
         await Insertion();
+    }
+
+    private static void NativeLayout()
+    {
+        int pointer = IntPtr.Size;
+        var message = typeof(GlobalHotkeys).GetNestedType("Message", BindingFlags.NonPublic)!;
+        Check(Marshal.OffsetOf(message, "Id") == pointer &&
+            Marshal.OffsetOf(message, "WParam") == 2 * pointer &&
+            Marshal.OffsetOf(message, "LParam") == 3 * pointer &&
+            Marshal.OffsetOf(message, "Time") == 4 * pointer &&
+            Marshal.SizeOf(message) >= 4 * pointer + 12, "hotkey MSG ABI");
+        var gui = typeof(WindowsTextTarget).GetNestedType("GuiInfo", BindingFlags.NonPublic)!;
+        Check(Marshal.OffsetOf(gui, "Focus") == 8 + pointer &&
+            Marshal.OffsetOf(gui, "Left") == 8 + 6 * pointer &&
+            Marshal.SizeOf(gui) == 24 + 6 * pointer, "GUITHREADINFO ABI");
+        Check(Marshal.OffsetOf<UnicodeInput.Keyboard>(nameof(UnicodeInput.Keyboard.Extra)) == (pointer == 8 ? 16 : 12) &&
+            Marshal.OffsetOf<UnicodeInput.Mouse>(nameof(UnicodeInput.Mouse.Extra)) == (pointer == 8 ? 24 : 20),
+            "ULONG_PTR in KEYBDINPUT and MOUSEINPUT");
     }
 
     private static void Hotkeys()
@@ -345,9 +365,17 @@ public static class PlatformTests
         target = TextInsertion.Capture(fixture);
         var events = fixture.Sent.Single();
         Check(events.Length == text.Length * 2, "UTF-16 pairs");
+        var bytes = MemoryMarshal.AsBytes(events.AsSpan());
+        int stride = Marshal.SizeOf<UnicodeInput>();
+        Check(bytes.Length == events.Length * stride, "blittable SendInput records");
         for (int i = 0; i < events.Length; i++)
+        {
             Check(events[i].Type == 1 && events[i].Data.Key.VirtualKey == 0 && events[i].Data.Key.ScanCode == text[i / 2]
                 && events[i].Data.Key.Flags == (i % 2 == 0 ? 4u : 6u), "no extra keystrokes");
+            var keyboard = bytes[(i * stride + IntPtr.Size)..];
+            Check(BitConverter.ToUInt16(keyboard[2..]) == text[i / 2] &&
+                BitConverter.ToUInt32(keyboard[4..]) == (i % 2 == 0 ? 4u : 6u), "native UTF-16 SendInput layout");
+        }
         foreach (var invalid in new[] { "abc\t", "abc\n", "abc\r", "x\u001B", "\uD800", new string('x', 4097) })
             Check(await Paste(invalid) != null, "avoid control keys and unsafe batches");
         fixture.Identity = original with { ClipboardVersion = 8 };

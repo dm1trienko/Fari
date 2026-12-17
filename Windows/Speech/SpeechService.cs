@@ -63,6 +63,8 @@ public sealed class SpeechService : IDisposable
         string model, IProgress<double>? progress, CancellationToken ct, IProgress<string>? partial)
     {
         ObjectDisposedException.ThrowIf(stopping.IsCancellationRequested, this);
+        ct.ThrowIfCancellationRequested();
+        TranscriptModels.Validate(model);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stopping);
         var token = linked.Token;
         string selectedLanguage = Language;

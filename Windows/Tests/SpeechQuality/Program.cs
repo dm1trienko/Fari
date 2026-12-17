@@ -17,6 +17,10 @@ Console.OutputEncoding = new UTF8Encoding(false);
 string assets = Path.GetFullPath(args[0]);
 if (args[1] == "--rhvoice")
 {
+    Console.WriteLine($"Speech quality process={RuntimeInformation.ProcessArchitecture} OS={RuntimeInformation.OSArchitecture}");
+    if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FARI_ARCH") is { } target &&
+        !string.Equals(target, RuntimeInformation.ProcessArchitecture.ToString(), StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException($"Expected a {target} speech test process.");
     if (args.Length is not (3 or 4)) return 2;
     await TestShortEnding(assets, args[2..]);
     return 0;

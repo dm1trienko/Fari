@@ -7,31 +7,34 @@ namespace Fari.Cli;
 
 public static class CliApplication
 {
-    private static readonly (string Id, string Name)[] Models =
-        [("tiny", "tinyASR"), ("giga", "GigaAM v4"), ("gigaMultilingual", "GigaAM Multilingual v2")];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
-    private const string Help = """
+    private static string ModelHelp => TranscriptModels.TinyOnly
+        ? "Используются tinyASR и язык из настроек Fari. По умолчанию выводится JSON."
+        : """
+          По умолчанию используются модель и язык из настроек Fari и формат JSON.
+          Также подходят имена моделей macOS gigaam-v4 и gigaam-multilingual-v2.
+          Параметр --language доступен только для tiny.
+          Для --speakers заранее установи модуль разделения голосов в Fari.
+          """;
+    private static string Help => $"""
         Fari CLI
         Локальное распознавание аудио и видео без запуска окна Fari.
 
           Fari.Cli.exe list-models
-          Fari.Cli.exe transcribe <полный путь> [--model tiny|giga|gigaMultilingual]
+          Fari.Cli.exe transcribe <полный путь> [--model {string.Join('|', TranscriptModels.Supported)}]
                        [--language auto|ru|en|uk|ru,en]
-                       [--output json|text|srt] [--speakers] [--no-history]
+                       [--output json|text|srt]{(TranscriptModels.TinyOnly ? "" : " [--speakers]")} [--no-history]
           Fari.Cli.exe --mcp [--no-history]
           Fari.Cli.exe --version
           Fari.Cli.exe --help
 
-        По умолчанию используются модель и язык из настроек Fari и формат JSON.
-        Также подходят имена моделей macOS gigaam-v4 и gigaam-multilingual-v2.
+        {ModelHelp}
         Готовый текст и путь к файлу попадают в историю Fari. Для разовой
         расшифровки без сохранения добавь --no-history.
-        Параметр --language доступен только для tiny.
-        Для --speakers заранее установи модуль разделения голосов в Fari.
         Максимальный размер файла 8 ГиБ. Результат выводится в UTF-8.
         """;
     private sealed class Usage(string message) : Exception(message);
@@ -64,7 +67,9 @@ public static class CliApplication
             {
                 case "--model" when model == null && i + 1 < args.Length:
                     model = TranscriptModels.Canonical(args[++i]);
-                    if (!Models.Any(m => m.Id == model)) throw new Usage("Проверь идентификатор модели через list-models.");
+                    if (!TranscriptModels.Supported.Contains(model))
+                        throw new Usage(TranscriptModels.TinyOnly ? TranscriptModels.TinyOnlyMessage
+                            : "Проверь идентификатор модели через list-models.");
                     break;
                 case "--language" when language == null && i + 1 < args.Length:
                     language = args[++i];
@@ -75,7 +80,10 @@ public static class CliApplication
                     output = args[++i];
                     if (output is not ("json" or "text" or "srt")) throw new Usage("Для --output выбери json, text или srt.");
                     break;
-                case "--speakers" when !speakers: speakers = true; break;
+                case "--speakers" when !speakers:
+                    if (TranscriptModels.TinyOnly) throw new Usage("Разделение голосов недоступно в 32-разрядной версии Fari.");
+                    speakers = true;
+                    break;
                 case "--no-history" when history: history = false; break;
                 default: throw new Usage("Проверь аргументы и не повторяй параметры.");
             }
@@ -154,6 +162,7 @@ public static class CliApplication
                 throw new Usage("Неизвестная команда или лишний параметр.");
 
             var settings = new PreferencesStore(paths).Read();
+            string preferred = TranscriptModels.Preferred(settings.Model);
             using var speech = backend == null ? new SpeechService(null, paths.Models) : null;
             using var speakers = backend == null ? new SpeakerService(paths.Data) : null;
             backend ??= Bind(paths, speech!, speakers!, new MediaTools());
@@ -167,7 +176,8 @@ public static class CliApplication
                         var items = await Recognize(backend, path, model, settings.Language, false, token).ConfigureAwait(false);
                         return new McpServer.Transcript(Text(items, false), items);
                     },
-                    () => backend.Installed().OrderByDescending(model => model == settings.Model).ToArray(), history);
+                    () => backend.Installed().Where(TranscriptModels.Supported.Contains)
+                        .OrderByDescending(model => model == preferred).ToArray(), history);
                 await server.RunAsync(stdin, stdout, ct).ConfigureAwait(false);
                 return 0;
             }
@@ -175,16 +185,17 @@ public static class CliApplication
             var installed = backend.Installed();
             if (options == null)
             {
-                var models = Models.Select(m => new
+                var models = TranscriptModels.Supported.Select(id => new
                 {
-                    id = m.Id, aliases = TranscriptModels.Aliases(m.Id), name = m.Name,
-                    installed = installed.Contains(m.Id), selected = settings.Model == m.Id
+                    id, aliases = TranscriptModels.Aliases(id),
+                    name = id switch { "giga" => "GigaAM v4", "gigaMultilingual" => "GigaAM Multilingual v2", _ => "tinyASR" },
+                    installed = installed.Contains(id), selected = preferred == id
                 });
                 await Write(stdout, JsonSerializer.Serialize(new { models }, Json), ct).ConfigureAwait(false);
                 return 0;
             }
 
-            string selected = options.Model ?? settings.Model;
+            string selected = options.Model ?? preferred;
             if (selected != "tiny" && options.Language != null)
                 throw new Usage("Параметр --language доступен только для --model tiny.");
             if (!installed.Contains(selected))

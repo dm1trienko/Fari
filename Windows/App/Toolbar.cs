@@ -63,7 +63,7 @@ internal sealed partial class MainWindow
         Ui.Menu(anchor,(p,close) =>
         {
             p.Children.Add(Txt("Распознавание на компьютере",12,Palette.Secondary,true));
-            foreach (var name in new[] {"tiny","giga","gigaMultilingual"})
+            foreach (var name in TranscriptModels.Supported)
             {
                 var ready = host.AvailableModels.Contains(name);
                 p.Children.Add(Ui.Option("speech."+name,SessionHost.ModelName(name),() =>
@@ -71,7 +71,7 @@ internal sealed partial class MainWindow
                     close();
                     if (ready) host.Model=name;
                     else OpenRecognitionSettings();
-                },host.Model==name,ready?null:"Загрузить"));
+                },host.Model==name,ready ? null : name=="tiny" ? "Нет файлов" : "Загрузить"));
             }
             if (host.Model == "tiny")
             {
@@ -87,7 +87,7 @@ internal sealed partial class MainWindow
                     },host.Pref.Language==code));
             }
             p.Children.Add(Rule());
-            p.Children.Add(Ui.Option("speech.settings","Настроить модели",() => { close(); OpenRecognitionSettings(); },icon:Symbol.Sliders));
+            p.Children.Add(Ui.Option("speech.settings",TranscriptModels.TinyOnly ? "О распознавании" : "Настроить модели",() => { close(); OpenRecognitionSettings(); },icon:Symbol.Sliders));
         },282);
     }
 
@@ -177,7 +177,8 @@ internal sealed partial class MainWindow
             p.Children.Add(Rule());
             p.Children.Add(start);
             p.Children.Add(Ui.Option("voice.hotkeys","Сочетания клавиш",() => { close(); host.OpenAutomation(); },icon:Symbol.Sliders));
-            p.Children.Add(Ui.Option("voice.styles","Стиль текста",() => { close(); host.OpenStyles(); },icon:Symbol.Text));
+            if (!TranscriptModels.TinyOnly)
+                p.Children.Add(Ui.Option("voice.styles","Стиль текста",() => { close(); host.OpenStyles(); },icon:Symbol.Text));
         },328);
         host.Guard(host.RefreshDevicesAsync);
     }

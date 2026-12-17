@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a per-user Windows setup from an already published x64 portable tree."""
+"""Build a per-user Windows setup from an already published Windows portable tree."""
 
 import argparse
 import hashlib
@@ -8,9 +8,10 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import struct
 import subprocess
 import tempfile
+
+from Target import ARCH, validate_executable
 
 HERE = Path(__file__).resolve().parent
 RESERVED = {"uninstall.exe", ".fari-package.sha256"}
@@ -52,18 +53,6 @@ def quoted(path):
     return value.replace("$", "$$")
 
 
-def validate_executable(path):
-    if not path.is_file():
-        raise ValueError(f"Missing published executable: {path.name}")
-    with path.open("rb") as stream:
-        header = stream.read(64)
-        if len(header) == 64 and header.startswith(b"MZ"):
-            stream.seek(struct.unpack_from("<I", header, 60)[0])
-            if stream.read(6) == b"PE\0\0\x64\x86":
-                return
-    raise ValueError(f"Expected a Windows x64 executable: {path.name}")
-
-
 def payload(source, stage, version):
     """Emit the same explicit file list for extraction and ownership checks."""
     seen, files = set(), []
@@ -82,10 +71,13 @@ def payload(source, stage, version):
             continue
         if not stat.S_ISREG(attrs.st_mode):
             raise ValueError(f"Not a regular file: {rel}")
+        if path.suffix.lower() in {".exe", ".dll"}:
+            validate_executable(path)
         files.append((name, path, attrs.st_size))
 
     for entry in ENTRIES:
-        validate_executable(source / entry)
+        if not (source / entry).is_file():
+            raise ValueError(f"Missing published executable: {entry}")
 
     files.sort(key=lambda f: f[0].casefold())
     total = sum(size for _, _, size in files)
@@ -108,6 +100,7 @@ def payload(source, stage, version):
 
     manifest.write_bytes("".join(lines).encode("utf-16le"))
     include = [
+        f'!define FARI_ARCH "{ARCH}"',
         f'!define FARI_VERSION "{version}"',
         f'!define FARI_DIGEST "{sha256(manifest)}"',
         f"!define FARI_SIZE {(total + 1023) // 1024}",

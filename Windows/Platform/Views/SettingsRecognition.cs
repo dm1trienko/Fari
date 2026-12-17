@@ -21,6 +21,9 @@ public sealed partial class SettingsPage
     private Control Recognition()
     {
         var available = host.AvailableModels;
+        if (TranscriptModels.TinyOnly)
+            return Stack(10, Group("Модель распознавания", ModelRow(Speech[0], available.Contains("tiny"), true)),
+                Note("В 32-разрядной версии Fari речь распознает встроенная tinyASR. Выбери язык в меню tinyASR вверху окна."));
         var recognition = Group("Модель распознавания", Speech.Select(model =>
             ModelRow(model, available.Contains(model.Id), model.Id == host.Model)).ToArray());
         var installed = host.SpeakersInstalled;

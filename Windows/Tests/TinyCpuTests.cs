@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 
 namespace Fari.Tests;
@@ -10,22 +11,32 @@ public static partial class RecordingTests
     internal static async Task CompareCpu()
     {
         string data = MediaFixtureRoot();
-        Console.WriteLine($"processors={Environment.ProcessorCount} avx2={Avx2.IsSupported}");
+        var arch = RuntimeInformation.ProcessArchitecture;
+        bool x86 = arch == Architecture.X86;
+        bool compareAvx = arch == Architecture.X64 && Avx2.IsSupported;
+        Console.WriteLine($"architecture={arch} processors={Environment.ProcessorCount} sse2={Sse2.IsSupported} avx2={Avx2.IsSupported}");
+        Check(arch is Architecture.X86 or Architecture.X64, "unexpected test process architecture");
         string resources = Path.Combine(data, "resources");
-        string selected = Avx2.IsSupported ? "tinyasr-avx2.dll" : "tinyasr.dll";
+        string selected = compareAvx ? "tinyasr-avx2.dll" : "tinyasr.dll";
         Check(TinySession.Library(resources) == Path.Combine(resources, selected) &&
               File.Exists(Path.Combine(resources, "tinyasr.dll")) &&
-              File.Exists(Path.Combine(resources, "tinyasr-avx2.dll")), "wrong native library selection");
+              File.Exists(Path.Combine(resources, "tinyasr-avx2.dll")) == !x86, "wrong native library selection");
         Console.WriteLine("Selected " + selected);
-        if (!Avx2.IsSupported)
-        {
-            Console.WriteLine("INFO AVX2 unavailable, only the generic build can run on this CPU.");
-            return;
-        }
         var temp = Directory.CreateTempSubdirectory("Fari-CPU-");
         try
         {
-            foreach (string name in new[] { "tinyasr", "tinyasr-avx2" })
+            if (x86)
+            {
+                Check(!new[] { "Speech/giga-manifest.json", "Speech/TinyGiga-runtime.json",
+                               "Speech/giga_worker.py", "licenses/GigaAM-MIT.txt" }
+                    .Any(name => File.Exists(Path.Combine(resources, name))), "x64-only model resources found on x86");
+                // A stale x64 file beside the x86 DLL must never be selected on WOW64.
+                File.WriteAllBytes(Path.Combine(temp.FullName, "tinyasr-avx2.dll"), []);
+                Check(TinySession.Library(temp.FullName) == Path.Combine(temp.FullName, "tinyasr.dll"),
+                    "32-bit process selected a 64-bit DLL");
+            }
+            string[] available = compareAvx ? ["tinyasr", "tinyasr-avx2"] : ["tinyasr"];
+            foreach (string name in available)
             {
                 string path = temp.CreateSubdirectory(name).FullName;
                 Check(TinySession.Library(path) == Path.Combine(path, "tinyasr.dll"), "generic CPU fallback failed");
@@ -38,8 +49,8 @@ public static partial class RecordingTests
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(6));
             foreach (var (fixture, language, variants) in new[]
             {
-                ("russian.wav", "ru", new[] { "tinyasr", "tinyasr-avx2" }),
-                ("fixture.wav", "en", new[] { "tinyasr-avx2", "tinyasr" })
+                ("russian.wav", "ru", available),
+                ("fixture.wav", "en", available.Reverse().ToArray())
             })
             {
                 (string, double, double)[]? expected = null;
@@ -55,12 +66,15 @@ public static partial class RecordingTests
                     var rows = result.Select(p => (p.Text, p.Start, p.End)).ToArray();
                     Console.WriteLine($"cpu_trial {variant} language={language} seconds={elapsed.Elapsed.TotalSeconds:F3} " +
                                       $"duration={wave.Duration:F3} phrases={rows.Length}");
-                    Check(rows.Length > 0 && (expected == null || rows.SequenceEqual(expected)),
+                    Check(rows.Length > 0 && rows.All(r => r.Start >= 0 && r.End > r.Start && r.End <= wave.Duration) &&
+                          (expected == null || rows.SequenceEqual(expected)),
                         "CPU variants produced different text or times on " + fixture);
                     expected = rows;
                 }
             }
-            Console.WriteLine("PASS x64 and AVX2 returned identical English and Russian text with the same timestamps");
+            Console.WriteLine(compareAvx
+                ? "PASS x64 and AVX2 returned identical English and Russian text with the same timestamps"
+                : $"PASS generic {arch} returned English and Russian speech with timestamps");
         }
         finally { temp.Delete(true); }
     }

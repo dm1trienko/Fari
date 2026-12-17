@@ -170,37 +170,61 @@ public static class SettingsTests
             Click("audio.1");
             Toggle("tray", false);
             Check(host.ThemeMode == AppThemeMode.Dark && host.DictationStorage == DictationStorage.Always && !host.CloseToTray, "preferences");
-            Click("styles");
+            if (TranscriptModels.TinyOnly)
+                Check(!page.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "fari.settings.styles"),
+                    "x86 exposed the editor download");
+            else Click("styles");
             Click("nav.Automation");
             Click("rules");
             Click("nav.Storage");
             Check(Find<SelectableTextBlock>("path").Text == host.LibraryPath, "library path");
             foreach (var id in new[] { "reveal", "choose", "copy", "cleanup" }) Click(id);
-            Check(host.Actions.SequenceEqual(["styles", "rules", "reveal", "choose", "copy", "cleanup"]), "host-only operations");
+            Check(host.Actions.SequenceEqual(TranscriptModels.TinyOnly
+                ? ["rules", "reveal", "choose", "copy", "cleanup"]
+                : ["styles", "rules", "reveal", "choose", "copy", "cleanup"]), "host-only operations");
             Check(SettingsPage.SizeText(null) == "Уточняется" && SettingsPage.SizeText(0) == "0 Б" &&
                 SettingsPage.SizeText(1_000_000_000) == "1 ГБ", "storage sizes");
             page.OpenRecognition();
             Flush();
-            Check(!Find<ToggleSwitch>("speakers.auto").IsEnabled, "no diarization without model");
-            Click("install.giga");
-            Click("select.giga");
-            Check(host.Model == "giga", "selected downloaded model");
-            Click("remove.giga");
-            Check(host.Model == "tiny", "host confirmed removal");
-            Click("install.speakers");
-            Toggle("speakers.auto", true);
-            Check(host.AutoSpeakers, "speaker opt-in");
-            window.Width = 2600;
-            window.Height = 855;
-            Flush();
-            Click("remove.speakers");
-            Check(!host.AutoSpeakers, "speaker removal");
-            host.Delay = true;
-            Click("install.gigaMultilingual");
-            Check(Find<ProgressBar>("progress").Value == .5, "download progress");
-            Click("nav.General");
-            Click("cancel");
-            Check(host.Cancelled && !host.AvailableModels.Contains("gigaMultilingual"), "cancel while navigating");
+            if (TranscriptModels.TinyOnly)
+            {
+                foreach (var width in new[] { 760, 2600 })
+                {
+                    window.Width = width;
+                    Flush();
+                    var ids = page.GetVisualDescendants().OfType<Control>()
+                        .Select(c => AutomationProperties.GetAutomationId(c) ?? "");
+                    Check(!ids.Any(id => id.StartsWith("fari.settings.install.") || id.StartsWith("fari.settings.remove.") ||
+                        id is "fari.settings.speakers.auto" or "fari.settings.visualCpp"), "x64 controls on x86");
+                    var text = page.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "");
+                    Check(text.Any(t => t.Contains("tinyASR")) && !text.Any(t => t.Contains("GigaAM") || t.Contains("голосов")),
+                        "x86 model panel did not show only tinyASR");
+                }
+                Click("nav.General");
+            }
+            else
+            {
+                Check(!Find<ToggleSwitch>("speakers.auto").IsEnabled, "no diarization without model");
+                Click("install.giga");
+                Click("select.giga");
+                Check(host.Model == "giga", "selected downloaded model");
+                Click("remove.giga");
+                Check(host.Model == "tiny", "host confirmed removal");
+                Click("install.speakers");
+                Toggle("speakers.auto", true);
+                Check(host.AutoSpeakers, "speaker opt-in");
+                window.Width = 2600;
+                window.Height = 855;
+                Flush();
+                Click("remove.speakers");
+                Check(!host.AutoSpeakers, "speaker removal");
+                host.Delay = true;
+                Click("install.gigaMultilingual");
+                Check(Find<ProgressBar>("progress").Value == .5, "download progress");
+                Click("nav.General");
+                Click("cancel");
+                Check(host.Cancelled && !host.AvailableModels.Contains("gigaMultilingual"), "cancel while navigating");
+            }
             Click("input.check");
             window.Hide();
             Flush();

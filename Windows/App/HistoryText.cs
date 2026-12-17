@@ -130,7 +130,9 @@ internal sealed partial class HistoryPage
         {
             var pending=GridOf("*,Auto,Auto",space:12);
             pending.Put(Note("Обработка прервана. Звук сохранен.",13));
-            pending.Put(ActionButton("Продолжить","recognize.retry",()=>host.Guard(()=>host.PrepareAsync(s.Id,plan)),
+            var retry=SessionHost.ResumePlan(plan);
+            var label=retry.Model!=null && retry!=plan ? "Продолжить с tinyASR" : "Продолжить";
+            pending.Put(ActionButton(label,"recognize.retry",()=>host.Guard(()=>host.PrepareAsync(s.Id,retry)),
                 quiet:true,tint:Palette.Accent),1);
             pending.Put(IconButton(Symbol.Close,"Скрыть задачу","recognize.dismiss",()=>host.Edit(s.Id,t=>t.Pending=null)),2);
             status.Children.Add(Surface(pending,12));
@@ -149,7 +151,7 @@ internal sealed partial class HistoryPage
                 var card=GridOf("*,Auto",space:12);
                 bool tried=!string.IsNullOrWhiteSpace(s.Model);
                 string hint=!tried ? "Выбери дорожки для расшифровки на этом компьютере."
-                    : host.AvailableModels.Any(m=>m!=s.Model)
+                    : !TranscriptModels.TinyOnly && host.AvailableModels.Any(m=>m!=s.Model)
                         ? "Звук сохранен. Проверь дорожки или попробуй другую модель."
                         : "Звук сохранен. Проверь, на каких дорожках слышно речь.";
                 card.Put(Stack(5,Txt(tried?"Речь не распознана":"Аудио сохранено",15,bold:true),Note(hint,13)));
@@ -304,9 +306,12 @@ internal sealed partial class HistoryPage
             }
             p.Children.Add(Rule());
             var separate=new CheckBox { Content="Различать голоса", IsChecked=host.SpeakersInstalled&&host.AutoSpeakers, IsEnabled=host.SpeakersInstalled };
-            p.Children.Add(separate);
-            if (!host.SpeakersInstalled)
-                p.Children.Add(Note("Модуль голосов доступен в настройках."));
+            if (!TranscriptModels.TinyOnly)
+            {
+                p.Children.Add(separate);
+                if (!host.SpeakersInstalled)
+                    p.Children.Add(Note("Модуль голосов доступен в настройках."));
+            }
             var smart=new CheckBox { Content="Название по тексту",IsChecked=host.Profile.SmartName&&!s.ManuallyNamed,IsEnabled=!s.ManuallyNamed };
             p.Children.Add(smart);
             if (s.Phrases.Count>0) p.Children.Add(Note("Обновится текст выбранных дорожек. Остальные части сохранятся."));

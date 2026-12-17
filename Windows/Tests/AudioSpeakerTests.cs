@@ -33,8 +33,21 @@ public static class AudioSpeakerTests
                 "implicit installation");
             await Reject<OperationCanceledException>(() => service.InstallAsync(new Progress<double>(), new CancellationToken(true)),
                 "pre-cancelled download");
-            await service.RemoveAsync();
             string module = Path.Combine(temporary, "Speaker Diarization");
+            if (TranscriptModels.TinyOnly)
+            {
+                string saved = Directory.CreateDirectory(Path.Combine(module, "2.0.3-win-x64")).FullName;
+                string file = Path.Combine(saved, "user.txt");
+                File.WriteAllText(file, "keep");
+                await Reject<InvalidOperationException>(() => service.InstallAsync(new Progress<double>()), "x86 speaker install");
+                await Reject<InvalidOperationException>(() => service.RemoveAsync(), "x86 speaker removal");
+                Check(File.ReadAllText(file) == "keep" && Directory.EnumerateFileSystemEntries(module).Count() == 1,
+                    "x86 touched a shared speaker installation");
+                service.Dispose();
+                await Reject<ObjectDisposedException>(() => service.RemoveAsync(), "request after disposal");
+                return;
+            }
+            await service.RemoveAsync();
             Check(!Directory.Exists(module), "a read or cancelled request created a module");
             string recovered = Path.Combine(module, ".analysis-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(recovered);

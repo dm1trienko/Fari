@@ -99,9 +99,12 @@ public static class CliTests
             var help = await Invoke(paths, ["--help"]);
             var version = await Invoke(paths, ["--version"]);
             var list = await Invoke(paths, ["list-models"]);
-            Check(help is { Status: 0, Error.Length: 0 } && help.Output.Contains("--speakers") && help.Output.Contains("--no-history"), "help");
+            bool tinyOnly = TranscriptModels.TinyOnly;
+            string preferred = tinyOnly ? "tiny" : "giga";
+            Check(help is { Status: 0, Error.Length: 0 } && help.Output.Contains("--no-history") &&
+                help.Output.Contains("--speakers") == !tinyOnly && help.Output.Contains("giga") == !tinyOnly, "help");
             Check(version.Status == 0 && version.Output.StartsWith("Fari CLI "), "version");
-            Check(list.Status == 0 && list.Json.GetProperty("models").GetArrayLength() == 3, "real model catalog");
+            Check(list.Status == 0 && list.Json.GetProperty("models").GetArrayLength() == (tinyOnly ? 1 : 3), "real model catalog");
             Check(!Directory.Exists(paths.Data) && !Directory.Exists(paths.DefaultLibrary), "read command changed app data");
 
             string chosen = Path.Combine(scratch, "Свои записи");
@@ -116,6 +119,7 @@ public static class CliTests
             var fake = new CliApplication.Services(() => ["tiny", "giga"], () => true, (path, model, language, speakers, token) =>
             {
                 Check(File.Exists(path) && model is "tiny" or "giga", "wrong media or model");
+                Check(!tinyOnly || model == "tiny" && !speakers, "x86 caller requested x64 service");
                 token.ThrowIfCancellationRequested();
                 lastLanguage = language;
                 Interlocked.Increment(ref calls);
@@ -128,22 +132,25 @@ public static class CliTests
             });
             var catalog = await Invoke(paths, ["list-models"], fake);
             var selected = catalog.Json.GetProperty("models").EnumerateArray().Single(m => m.GetProperty("selected").GetBoolean());
-            Check(selected.GetProperty("id").GetString() == "giga" && selected.GetProperty("installed").GetBoolean() &&
-                  selected.GetProperty("aliases")[0].GetString() == "gigaam-v4",
+            Check(selected.GetProperty("id").GetString() == preferred && selected.GetProperty("installed").GetBoolean() &&
+                  (tinyOnly ? selected.GetProperty("aliases").GetArrayLength() == 0
+                      : selected.GetProperty("aliases")[0].GetString() == "gigaam-v4"),
                   "selected model not read from preferences");
             var defaults = await Invoke(paths, ["transcribe", file], fake);
-            Check(defaults.Status == 0 && defaults.Error == "" && defaults.Json.GetProperty("model").GetString() == "giga" &&
+            Check(defaults.Status == 0 && defaults.Error == "" && defaults.Json.GetProperty("model").GetString() == preferred &&
                   defaults.Json.GetProperty("text").GetString() == "Привет! Вторая строка.", "JSON default");
             Check(!defaults.Json.GetProperty("phrases")[0].TryGetProperty("speaker", out _), "unsolicited speaker");
             var text = await Invoke(paths, ["transcribe", file, "--model", "tiny", "--output", "text", "--no-history"], fake);
             Check(text is { Status: 0, Output: "Привет! Вторая строка.\n", Error: "" } && lastLanguage == "ru,en",
                   "text output or configured language");
-            var srt = await Invoke(paths, ["transcribe", file, "--speakers", "--output", "srt"], fake);
-            Check(srt.Status == 0 && srt.Output == "1\r\n00:00:00,125 --> 00:00:01,500\r\nГолос 1 · Привет!\r\n\r\n" +
-                "2\r\n25:01:01,123 --> 25:01:01,124\r\nГолос 2 · Вторая строка.\r\n\r\n", "SRT cue format");
-            var identified = await Invoke(paths, ["--transcribe", file, "--model", "tiny", "--language", "ru", "--speakers", "--no-history"], fake);
-            Check(identified.Json.GetProperty("phrases")[1].GetProperty("speaker").GetInt32() == 2 && lastLanguage == "ru",
-                  "speaker labels or language missing");
+            string[] labels = tinyOnly ? [] : ["--speakers"];
+            var srt = await Invoke(paths, ["transcribe", file, ..labels, "--output", "srt"], fake);
+            Check(srt.Status == 0 && srt.Output == "1\r\n00:00:00,125 --> 00:00:01,500\r\n" +
+                (tinyOnly ? "" : "Голос 1 · ") + "Привет!\r\n\r\n2\r\n25:01:01,123 --> 25:01:01,124\r\n" +
+                (tinyOnly ? "" : "Голос 2 · ") + "Вторая строка.\r\n\r\n", "SRT cue format");
+            var identified = await Invoke(paths, ["--transcribe", file, "--model", "tiny", "--language", "ru", ..labels, "--no-history"], fake);
+            bool labeled = identified.Json.GetProperty("phrases")[1].TryGetProperty("speaker", out var who);
+            Check((tinyOnly ? !labeled : labeled && who.GetInt32() == 2) && lastLanguage == "ru", "speaker labels or language");
             string[][] invalid =
             [
                 ["bogus"], ["--mcp", "extra"], ["transcribe"], ["transcribe", "relative.wav"],
@@ -152,7 +159,8 @@ public static class CliTests
                 ["transcribe", "https://example.invalid/a.wav"], ["transcribe", file, "--model", "invalid"],
                 ["transcribe", file, "--output"], ["transcribe", file, "--output", "xml"],
                 ["transcribe", file, "--speakers", "--speakers"], ["transcribe", file, "--model", "tiny", "--model", "giga"],
-                ["transcribe", file, "--language", "ru"], ["transcribe", file, "--model", "tiny", "--language", "bad"],
+                tinyOnly ? ["transcribe", file, "--model", "giga"] : ["transcribe", file, "--language", "ru"],
+                ["transcribe", file, "--model", "tiny", "--language", "bad"],
                 ["transcribe", file, "--model", "tiny", "--language", "en", "--language", "ru"],
                 ["transcribe", file, "--output", "json", "--output", "text"], ["transcribe", file, "--download"]
             ];
@@ -164,7 +172,11 @@ public static class CliTests
             var unavailable = await Invoke(paths, ["transcribe", file, "--model", "gigaMultilingual"], fake);
             var noSpeakers = await Invoke(paths, ["transcribe", file, "--speakers"], fake with { HasSpeakers = () => false });
             var wrongType = await Invoke(paths, ["transcribe", paths.Settings], fake);
-            Check(unavailable.Status == 1 && noSpeakers.Status == 1 && wrongType.Status == 1 && calls == 4, "silent fallback");
+            int blocked = tinyOnly ? 2 : 1;
+            Check(unavailable.Status == blocked && noSpeakers.Status == blocked && wrongType.Status == 1 && calls == 4, "silent fallback");
+            if (tinyOnly)
+                Check((await Invoke(paths, ["transcribe", file, "--speakers"], fake)).Status == 2 && calls == 4,
+                    "x86 enabled speaker labels on a shared installation");
             var cancelled = await Invoke(paths, ["transcribe", file], fake, ct: new CancellationToken(true));
             Check(cancelled is { Status: 130, Output.Length: 0 } && calls == 4, "cancel ignored");
 
@@ -178,7 +190,7 @@ public static class CliTests
             Check(mcp is { Status: 0, Error.Length: 0 } && replies.Count == 3 && calls == 5, "MCP framing");
             Check(replies[1].GetProperty("result").GetProperty("structuredContent").GetProperty("recordings")[0]
                   .GetProperty("id").GetGuid() == LibrarySwiftFixture.Id, "wrong library root");
-            Check(replies[2].GetProperty("result").GetProperty("structuredContent").GetProperty("model").GetString() == "giga" &&
+            Check(replies[2].GetProperty("result").GetProperty("structuredContent").GetProperty("model").GetString() == preferred &&
                   lastLanguage == "ru,en", "MCP model or language selection");
             Check(receipt == File.ReadAllText(paths.Settings) && existing.SequenceEqual(File.ReadAllBytes(file)) &&
                   !Directory.Exists(paths.DefaultLibrary) && !Directory.Exists(paths.Models), "CLI changed preferences, input or models");
@@ -186,9 +198,10 @@ public static class CliTests
             var records = history.Load("tiny");
             Check(records.Count == 3, $"expected three saved transcripts, received {records.Count}");
             Check(records.All(row => row is { Ready: true, InQueue: false, Dictation: false,
-                Audio: null, Model: "giga", Phrases.Length: 2 } && row.Name == Path.GetFileName(file) &&
+                Audio: null, Phrases.Length: 2 } && row.Model == preferred && row.Name == Path.GetFileName(file) &&
                 row.Source == LibraryFiles.Normalize(file) && row.Phrases[0].Start == .125), "unexpected history row or loss of source and timing");
-            Check(records.Single(row => row.Speakers) is { Origin: "cli" } speaker &&
+            if (tinyOnly) Check(records.All(row => !row.Speakers), "x86 history labels");
+            else Check(records.Single(row => row.Speakers) is { Origin: "cli" } speaker &&
                 speaker.Phrases[1].Speaker == 2 && speaker.Text == "Голос 1 · Привет!\nГолос 2 · Вторая строка.", "speaker history");
             Check(records.Single(row => row.Origin == "mcp").Text == defaults.Json.GetProperty("text").GetString(),
                 "MCP history");
@@ -249,21 +262,27 @@ public static class CliTests
             .Single(tool => tool.GetProperty("name").GetString() == "transcribe_file")
             .GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean();
 
+        bool tinyOnly = TranscriptModels.TinyOnly;
+        string toolModel = tinyOnly ? "tiny" : "giga";
+        string cliModel = tinyOnly ? "tiny" : "gigaMultilingual";
         var catalog = await Invoke(paths, ["--mcp"], fake, $"{hello}\n{definitions}\n{list}\n");
         Check(!ReadOnly(catalog) && Reply(catalog, 3).GetProperty("structuredContent").GetProperty("models")
-            .GetArrayLength() == 3, "incorrect MCP tool hints or duplicate models");
+            .GetArrayLength() == (tinyOnly ? 1 : 3), "incorrect MCP tool hints or duplicate models");
         foreach (var (alias, canonical) in new[] { ("gigaam-v4", "giga"), ("gigaam-multilingual-v2", "gigaMultilingual") })
         {
             var command = await Invoke(paths, ["transcribe", file, "--model", alias, "--no-history"], fake);
-            Check(command.Status == 0 && command.Json.GetProperty("text").GetString() == canonical, "CLI alias");
             var tool = await Invoke(paths, ["--mcp", "--no-history"], fake, $"{hello}\n{definitions}\n{Call(alias)}\n");
-            Check(ReadOnly(tool) && Reply(tool, 2).GetProperty("structuredContent").GetProperty("text").GetString() == canonical,
-                "MCP alias or read-only hint");
+            Check(ReadOnly(tool), "MCP read-only hint");
+            if (tinyOnly)
+                Check(command.Status == 2 && Reply(tool, 2).GetProperty("isError").GetBoolean(), "x86 accepted an x64 alias");
+            else
+                Check(command.Status == 0 && command.Json.GetProperty("text").GetString() == canonical &&
+                    Reply(tool, 2).GetProperty("structuredContent").GetProperty("text").GetString() == canonical, "CLI or MCP alias");
         }
         var silence = fake with { Recognize = (_, _, _, _, _) =>
             Task.FromResult<IReadOnlyList<RecorderPhrase>>([new() { Text = "  " }]) };
         var silent = await Invoke(paths, ["transcribe", file], silence);
-        var request = $"{hello}\n{Call("gigaam-v4")}\n";
+        var request = $"{hello}\n{Call(toolModel)}\n";
         var empty = await Invoke(paths, ["--mcp"], silence, request);
         Check(silent.Json.GetProperty("text").GetString() == "" &&
             Reply(empty, 2).GetProperty("structuredContent").GetProperty("text").GetString() == "", "silence");
@@ -287,20 +306,20 @@ public static class CliTests
         var warning = await Invoke(paths, ["transcribe", file], fake);
         var warnTool = Reply(await Invoke(paths, ["--mcp"], fake, request), 2).GetProperty("structuredContent");
         Check(warning.Status == 0 && warning.Error.Contains(FileArchive.SaveWarning) && warning.Json.GetProperty("text").GetString() == "tiny" &&
-            warnTool.GetProperty("text").GetString() == "giga" && warnTool.GetProperty("historyWarning").GetString() == FileArchive.SaveWarning &&
+            warnTool.GetProperty("text").GetString() == toolModel && warnTool.GetProperty("historyWarning").GetString() == FileArchive.SaveWarning &&
             File.ReadAllText(records) == "keep", "failed history save discarded text or replaced unrelated file");
         File.Delete(records);
         Directory.CreateDirectory(records);
         string corrupt = Path.Combine(records, $"{Guid.NewGuid():D}.json");
         File.WriteAllText(corrupt, "{");
         var writes = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Run(() => i % 2 == 0
-            ? Invoke(paths, ["transcribe", file, "--model", "gigaam-multilingual-v2"], fake)
+            ? Invoke(paths, ["transcribe", file, "--model", tinyOnly ? "tiny" : "gigaam-multilingual-v2"], fake)
             : Invoke(paths, ["--mcp"], fake, request))));
         var archive = new FileArchive(paths.Data, _ => { });
         var rows = archive.ReadExternal(new HashSet<Guid>());
         Check(writes.All(r => r is { Status: 0, Error.Length: 0 }) && rows.Count == 8 &&
-            rows.Count(x => x is { Origin: "cli", Model: "gigaMultilingual" }) == 4 &&
-            rows.Count(x => x is { Origin: "mcp", Model: "giga" }) == 4 && rows.Select(x => x.Id).Distinct().Count() == 8 &&
+            rows.Count(x => x.Origin == "cli" && x.Model == cliModel) == 4 &&
+            rows.Count(x => x.Origin == "mcp" && x.Model == toolModel) == 4 && rows.Select(x => x.Id).Distinct().Count() == 8 &&
             Directory.EnumerateFiles(records).Count() == 9 && File.ReadAllText(corrupt) == "{", "concurrent append or corrupt file handling");
         var known = rows.Select(row => row.Id).ToHashSet();
         archive.Save(rows[0] with { Id = Guid.NewGuid(), InQueue = true, Phase = FilePhase.Waiting });

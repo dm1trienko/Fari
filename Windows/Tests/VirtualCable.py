@@ -38,8 +38,10 @@ def wait_for(process, expected):
     raise RuntimeError(f"Child exited before {expected}")
 
 
-def record(capture, player, selected=None):
+def record(capture, player, selected=None, *, endpoint=None):
     target = {"FARI_CABLE_TEST_PID": str(selected.pid)} if selected is not None else {}
+    if endpoint is not None:
+        target["FARI_TEST_ENDPOINT"] = endpoint
     with child([capture, "--test-cable"], **target) as recorder:
         wait_for(recorder, "CABLE_READY")
         if selected is not None:
@@ -59,14 +61,19 @@ def main():
     if (os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
             or os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("GITHUB_JOB") != "audio"):
         raise RuntimeError("Only the GitHub-hosted audio job may run this check")
-    tests = Path(__file__).resolve().parent
-    target = Path("bin/Release/net10.0")
-    capture = tests / target / "Fari.Tests.exe"
-    player = tests / "DeviceCheck" / target / "Fari.DeviceCheck.exe"
+    target = Path(os.environ["GITHUB_WORKSPACE"]) / ".build/win/release"
+    capture = target / "tests/Fari.Tests.exe"
+    player = target / "device/Fari.DeviceCheck.exe"
     # Verify both a fresh start and reopening the same endpoints. Both must pass.
     for iteration in (1, 2):
         print(f"Virtual cable recording {iteration}/2", flush=True)
         record(capture, player)
+
+    # Exercise both Windows 10 paths on the hosted VM. These are endpoint
+    # captures, not a claim that the hosted OS itself is Windows 10.
+    for mode in ("events", "polling"):
+        print(f"Windows 10 endpoint capture ({mode})", flush=True)
+        record(capture, player, endpoint=mode)
 
     print("Three tracks with a selected application and a second independent renderer", flush=True)
     nonce = uuid.uuid4().hex

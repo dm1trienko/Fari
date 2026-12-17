@@ -33,9 +33,14 @@ internal sealed partial class SessionHost
 
     public string Model
     {
-        get => Pref.Model;
+        get => TranscriptModels.Preferred(Pref.Model);
         set
         {
+            if (TranscriptModels.TinyOnly)
+            {
+                if (value != "tiny") Alert(TranscriptModels.TinyOnlyMessage);
+                return;
+            }
             if (!AvailableModels.Contains(value)) { Alert("Сначала загрузи модель в настройках."); return; }
             Pref.Model = value;
             SaveSettings();
@@ -79,8 +84,13 @@ internal sealed partial class SessionHost
     }
     public bool AutoSpeakers
     {
-        get => Pref.AutoSpeakers;
-        set { Pref.AutoSpeakers = value && SpeakersInstalled; SaveSettings(); }
+        get => !TranscriptModels.TinyOnly && Pref.AutoSpeakers;
+        set
+        {
+            if (TranscriptModels.TinyOnly) return;
+            Pref.AutoSpeakers = value && SpeakersInstalled;
+            SaveSettings();
+        }
     }
     public AutomationSettings Automation => Pref.Automation;
     public StyleProfile Style => Pref.Style;
@@ -117,7 +127,7 @@ internal sealed partial class SessionHost
 
     public void OpenStyles() => Guard(async () =>
     {
-        if (Owner == null) return;
+        if (Owner == null || TranscriptModels.TinyOnly) return;
         var dialog = new StyleWindow(editor,Pref.Style with {},settings =>
         {
             Pref.Style = settings with {};
@@ -139,6 +149,7 @@ internal sealed partial class SessionHost
     public Task RemoveModelAsync(string model,CancellationToken ct) => RunModel(model,true,null,ct);
     private Task RunModel(string model,bool remove,IProgress<double>? progress,CancellationToken ct)
     {
+        TranscriptModels.RequireOptional();
         if (Downloading || closing) throw new InvalidOperationException("Сначала заверши текущую задачу.");
         if (model is not ("giga" or "gigaMultilingual" or "speakers")) throw new InvalidOperationException("Неизвестный модуль.");
         return modelWork = RunAsync();

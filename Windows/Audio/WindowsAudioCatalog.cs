@@ -45,11 +45,10 @@ internal static class WindowsAudioCatalog
             AudioRoutes.Virtual(name) || AudioRoutes.Virtual(endpoint.DeviceFriendlyName ?? ""));
     }
 
-    internal static AudioDevices Devices(CancellationToken ct)
+    internal static AudioDevices Devices(bool processLoopback, CancellationToken ct)
     {
         var scan = Scan(ct);
-        return new AudioDevices(scan.Inputs, scan.Outputs, scan.Apps.Select(a => a.App).ToArray(),
-            WindowsAudioPlatform.ProcessLoopbackSupported);
+        return new AudioDevices(scan.Inputs, scan.Outputs, scan.Apps.Select(a => a.App).ToArray(), processLoopback);
     }
 
     internal static AppTarget Resolve(string uid, CancellationToken ct)

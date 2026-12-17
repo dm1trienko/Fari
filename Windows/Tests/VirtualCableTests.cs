@@ -12,7 +12,7 @@ public static partial class RecordingTests
               Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true", "requires an isolated GitHub Windows VM");
     }
 
-    internal static async Task<AudioDevices> CheckCable(WindowsAudioPlatform platform)
+    internal static async Task<AudioDevices> CheckCable(WindowsAudioPlatform platform, bool processLoopback = true)
     {
         CheckHost();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -26,7 +26,7 @@ public static partial class RecordingTests
             devices = await platform.DevicesAsync(ct);
         }
         Console.WriteLine($"cable_endpoints inputs={devices.Inputs.Count} outputs={devices.Outputs.Count}");
-        Check(devices.ProcessLoopback && devices.Inputs.Count == 1 && devices.Inputs.All(Cable) &&
+        Check(devices.ProcessLoopback == processLoopback && devices.Inputs.Count == 1 && devices.Inputs.All(Cable) &&
               devices.Inputs[0].Name.StartsWith("CABLE Output", StringComparison.OrdinalIgnoreCase) &&
               devices.Outputs.All(Cable) && devices.Outputs.Any(d => d.IsDefault),
               "expected only the verified virtual cable endpoints");
@@ -97,8 +97,22 @@ public static partial class RecordingTests
         bool speech = Environment.GetEnvironmentVariable("FARI_CABLE_SPEECH") == "1";
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(speech ? 400 : 80));
         var ct = limit.Token;
-        var platform = new WindowsAudioPlatform();
-        var devices = await CheckCable(platform);
+        string? endpoint = Environment.GetEnvironmentVariable("FARI_TEST_ENDPOINT");
+        Check(endpoint is null or "events" or "polling", "unknown endpoint test");
+        var platform = new WindowsAudioPlatform(disableProcessLoopback: endpoint != null,
+            disableLoopbackEvents: endpoint == "polling");
+        var devices = await CheckCable(platform, processLoopback: endpoint == null);
+        if (endpoint != null)
+        {
+            // A disabled per-process route may never start a full system capture.
+            try
+            {
+                await using var unexpected = await platform.StartInputAsync(RecorderSource.App("test", "Test"),
+                    _ => { }, _ => { }, ct);
+                throw new InvalidOperationException("Unsupported application capture unexpectedly started");
+            }
+            catch (NotSupportedException error) when (error.Message == AudioRoutes.OldSystem) { }
+        }
         RecorderSource? selected = null;
         CableCall? call = null;
         if (Environment.GetEnvironmentVariable("FARI_CABLE_TEST_PID") is { } pid)
@@ -180,6 +194,8 @@ public static partial class RecordingTests
                 bool inputOk = Match("virtual_input", a);
                 bool systemOk = Match("system_loopback", b);
                 Check(inputOk && systemOk, "expected the full 700/1100/700 Hz sequence on BOTH saved tracks");
+                if (endpoint != null)
+                    Console.WriteLine($"PASS WASAPI endpoint {endpoint}, both WAVs and refusal of per-process capture");
             }
             else
             {

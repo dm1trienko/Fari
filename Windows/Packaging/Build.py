@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Locked Windows x64 build. Run from a checkout or unpacked source distribution."""
+"""Locked Windows build (set FARI_ARCH=x86 for 32-bit Windows). Run from a checkout or unpacked source distribution."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+
+from Target import RID, validate_executable
 
 WINDOWS = Path(__file__).resolve().parents[1]
 ROOT = WINDOWS.parent
@@ -33,7 +35,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resources", default=WORK / "resources", type=Path)
     parser.add_argument("--output", default=WORK / "release", type=Path)
-    parser.add_argument("--test", action="store_true", help="run the x64 integration suite on Windows")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--audio", action="store_true", help="publish the WASAPI and speech checks for the target")
+    modes.add_argument("--test", action="store_true", help="run the target integration suite on Windows")
     parser.add_argument("--isolated", action="store_true", help="use a disposable tree and the caller's pinned SDK directory")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -64,13 +68,23 @@ def main() -> None:
         invoke("dotnet", "restore", project, "--locked-mode")
     invoke("dotnet", "build", TESTS, "-c", "Release", "--no-restore", "-warnaserror")
     publish = [
-        "-c", "Release", "--no-restore", "-p:RuntimeIdentifier=win-x64",
+        "-c", "Release", "--no-restore", f"-p:RuntimeIdentifier={RID}",
         "--self-contained", "true", "-p:PublishSingleFile=true", "-p:DebugType=None",
         "-p:DebugSymbols=false", "-warnaserror",
     ]
-    for project, directory in ((TESTS, "tests"), (DEVICE, "device"), ("Fari.csproj", "desktop"),
-                               ("Cli/Fari.Cli.csproj", "desktop")):
+    projects = [(TESTS, "tests"), (DEVICE, "device")]
+    if args.audio:
+        quality = "Tests/SpeechQuality/SpeechQuality.csproj"
+        invoke("dotnet", "restore", quality)
+        projects.append((quality, "quality"))
+    else:
+        projects.extend([("Fari.csproj", "desktop"), ("Cli/Fari.Cli.csproj", "desktop")])
+    for project, directory in projects:
         invoke("dotnet", "publish", project, *publish, "-o", str(output / directory))
+    for directory in dict.fromkeys(folder for _, folder in projects):
+        for binary in (output / directory).iterdir():
+            if binary.suffix.lower() in {".dll", ".exe"}:
+                validate_executable(binary)
     if args.test:
         env["FARI_SPEECH_DIR"] = str(args.resources.resolve(strict=True))
         for key, path in (("FARI_SNAPSHOTS", "shell"), ("FARI_STUDIO_SNAPSHOTS", "studio"),

@@ -25,6 +25,7 @@ public static class AudioTests
     public static async Task Run()
     {
         Routes();
+        CaptureModes();
         Applications();
         ClockAndPcm();
         PacketTiming();
@@ -52,6 +53,31 @@ public static class AudioTests
             Check(false, "cancelled input opened");
         }
         catch (OperationCanceledException) { }
+    }
+
+    private static void CaptureModes()
+    {
+        var old = new WindowsAudioPlatform(disableProcessLoopback: true, disableLoopbackEvents: true);
+        var endpointOnly = new WindowsAudioPlatform(disableProcessLoopback: true);
+        var current = new WindowsAudioPlatform();
+        Check(!old.ProcessLoopback && !old.LoopbackEvents && !endpointOnly.ProcessLoopback &&
+            endpointOnly.LoopbackEvents == current.LoopbackEvents &&
+            current.ProcessLoopback == OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) &&
+            current.LoopbackEvents == OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063),
+            "capture overrides changed system capabilities");
+
+        var system = CapturePlan.For(RecorderSource.System, old.ProcessLoopback);
+        var timer = system.Timing(old.LoopbackEvents);
+        Check(!timer.EventDriven && timer.Flags.HasFlag(AudioClientStreamFlags.Loopback) &&
+            timer.WaitMilliseconds > 0 && timer.WaitMilliseconds * TimeSpan.TicksPerMillisecond < timer.BufferDuration,
+            "Windows 10 1607 must drain loopback without waiting for a buffer event");
+        var modern = system.Timing(true);
+        Check(modern.EventDriven && modern.BufferDuration == 0 &&
+            modern.Flags == (timer.Flags | AudioClientStreamFlags.EventCallback), "endpoint loopback from Windows 10 1703");
+        var mic = CapturePlan.For(RecorderSource.Mic(), false).Timing(false);
+        Check(mic.EventDriven && mic.BufferDuration == 0 && !mic.Flags.HasFlag(AudioClientStreamFlags.Loopback),
+            "microphone capture must still use events on older systems");
+        Check(CapturePlan.For(RecorderSource.System, true).Timing(true) == modern, "process loopback events");
     }
 
     private static void Routes()
@@ -334,10 +360,19 @@ public static class AudioTests
 
     private static void NativeLayout()
     {
-        Check(Marshal.SizeOf<ProcessAudioParams>() == 12, "activation params ABI");
+        Check(Marshal.SizeOf<ProcessAudioParams>() == 12 &&
+            Marshal.OffsetOf<ProcessAudioParams>(nameof(ProcessAudioParams.TargetPid)) == 4 &&
+            Marshal.OffsetOf<ProcessAudioParams>(nameof(ProcessAudioParams.LoopbackMode)) == 8,
+            "activation params ABI");
         Check(Marshal.SizeOf<ProcessAudioVariant>() == (IntPtr.Size == 8 ? 24 : 16) &&
+            Marshal.OffsetOf<ProcessAudioVariant>(nameof(ProcessAudioVariant.Length)) == 8 &&
             (int)Marshal.OffsetOf<ProcessAudioVariant>(nameof(ProcessAudioVariant.Data)) == (IntPtr.Size == 8 ? 16 : 12),
             "PROPVARIANT ABI");
+        var entry = typeof(WindowsProcessCatalog).GetNestedType("ProcessEntry", BindingFlags.NonPublic)!;
+        Check(Marshal.SizeOf(entry) == (IntPtr.Size == 8 ? 568 : 556) &&
+            Marshal.OffsetOf(entry, "Heap") == (IntPtr.Size == 8 ? 16 : 12) &&
+            Marshal.OffsetOf(entry, "Parent") == (IntPtr.Size == 8 ? 32 : 24) &&
+            Marshal.OffsetOf(entry, "Name") == (IntPtr.Size == 8 ? 44 : 36), "PROCESSENTRY32W ABI");
         var include = new ProcessAudioParams(1234, false);
         var exclude = new ProcessAudioParams(4321, true);
         Check(include.ActivationType == 1 && include.TargetPid == 1234 && include.LoopbackMode == 0 &&

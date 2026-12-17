@@ -22,17 +22,24 @@ internal sealed partial class SessionHost
     internal event Action<Guid>? JobUpdated;
     internal event Action<Guid?>? BeforeChange;
 
+    // Only an explicit retry can switch an interrupted x64 job to tinyASR.
+    internal static RecorderPreparation ResumePlan(RecorderPreparation saved) =>
+        TranscriptModels.TinyOnly ? saved with {
+            Model = saved.Model == null ? null : TranscriptModels.Preferred(saved.Model), Speakers = false
+        } : saved;
+
     internal Task PrepareAsync(Guid id, RecorderPreparation plan, IReadOnlySet<Guid>? selected = null)
     {
         if (selected is {Count:0}) { Alert("Выбери дорожки для расшифровки."); return Task.CompletedTask; }
         if (plan.Model != null && !AvailableModels.Contains(plan.Model))
         {
-            Alert("Сначала загрузи модель в настройках или выбери другую для расшифровки.");
+            Alert(TranscriptModels.TinyOnly ? "Проверь комплект файлов tinyASR."
+                : "Сначала загрузи модель в настройках или выбери другую для расшифровки.");
             return Task.CompletedTask;
         }
         if (plan.Speakers && plan.Model != null && !SpeakersInstalled)
         {
-            Alert("Загрузи модуль разделения голосов в настройках.");
+            Alert(TranscriptModels.TinyOnly ? TranscriptModels.TinyOnlyMessage : "Загрузи модуль разделения голосов в настройках.");
             return Task.CompletedTask;
         }
         string name = plan.Model == null ? "Подготовка звука" : plan.Speakers ? "Расшифровка с голосами" : "Расшифровка";

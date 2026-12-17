@@ -17,7 +17,8 @@ import time
 import wave
 import zipfile
 
-from Bundle import VERSION, APP, RESOURCES, ROOT, SHARED, sha256
+from Bundle import VERSION, APP, RESOURCES, ROOT, SHARED, X64_RESOURCES, sha256
+from Target import ARCH, validate_pe
 
 
 def require(ok, message):
@@ -27,13 +28,17 @@ def require(ok, message):
 
 def artifacts(root: Path):
     prefix = "Fari-" + VERSION + "-"
-    names = {prefix + kind for kind in ("Setup-x64.exe", "Windows-x64.zip", "Windows-source.zip", "DeviceCheck-x64.zip")}
+    names = {prefix + kind for kind in (f"Setup-{ARCH}.exe", f"Windows-{ARCH}.zip", "Windows-source.zip", f"DeviceCheck-{ARCH}.zip")}
     manifest = (root / "SHA256.txt").read_text(encoding="utf-8").splitlines()
     require(len(manifest) == len(names), "Missing checksums")
     for line in manifest:
         digest, name = line.split("  ", 1)
         require(name in names and sha256(root / name) == digest, f"Unexpected artifact or hash: {name}")
         names.remove(name)
+        if name.endswith(".exe"):
+            # NSIS bootstrap is a 32-bit executable for both editions.
+            with (root / name).open("rb") as stream:
+                validate_pe(stream, name, "x86")
         if name.endswith(".zip"):
             with zipfile.ZipFile(root / name) as package:
                 require(package.testzip() is None, "Damaged ZIP")
@@ -43,7 +48,18 @@ def artifacts(root: Path):
                     path = Path(file)
                     require(not path.is_absolute() and not path.drive and not path.root and "\\" not in file
                             and ".." not in path.parts and ":" not in file, "Unsafe ZIP path")
-                if name.endswith("Windows-x64.zip"):
+                    if file.lower().endswith((".exe", ".dll")):
+                        with package.open(file) as stream:
+                            validate_pe(stream, file)
+                if name.endswith(f"DeviceCheck-{ARCH}.zip"):
+                    require("Fari-DeviceCheck/Fari.DeviceCheck.exe" in files, "Missing diagnostics")
+                if name.endswith(f"Windows-{ARCH}.zip"):
+                    if ARCH == "x86":
+                        require(not any("Fari/" + item in files for item in X64_RESOURCES),
+                                "x64 model resources leaked into x86")
+                        require({file for file in files if file.startswith("Fari/Speech/")} ==
+                                {"Fari/Speech/en-ru-uk.tzf", "Fari/Speech/silero_vad.onnx"},
+                                "Expected only offline tinyASR assets on x86")
                     require(all("Fari/" + entry in files for entry in APP + RESOURCES), "Incomplete portable build")
                     for guide in (p for p in files if p.endswith(".md")):
                         for item in re.findall(r"\]\(([^)]+)\)", package.read(guide).decode("utf-8")):
@@ -62,7 +78,7 @@ def artifacts(root: Path):
                     require(not any(f.endswith((".dll", ".exe", ".pdb", ".pfx", ".wav", ".sqlite", ".key"))
                                     for f in files), "Unexpected content in source archive")
         print("Verified", name)
-    return root / (prefix + "Setup-x64.exe"), root / (prefix + "Windows-x64.zip")
+    return root / (prefix + f"Setup-{ARCH}.exe"), root / (prefix + f"Windows-{ARCH}.zip")
 
 
 def check_source_archive(archive: Path, unpack: Path | None = None):
@@ -131,7 +147,7 @@ def check_rebuild(root: Path):
         release = src / ".build/win/release"
         count = 0
         for suffix, directory, folder in (("Windows", "desktop", "Fari"), ("DeviceCheck", "device", "Fari-DeviceCheck")):
-            with zipfile.ZipFile(root / (prefix + suffix + "-x64.zip")) as package:
+            with zipfile.ZipFile(root / (prefix + suffix + f"-{ARCH}.zip")) as package:
                 for file in sorted((release / directory).iterdir()):
                     if file.suffix.lower() not in {".exe", ".dll"}:
                         continue
@@ -159,6 +175,15 @@ def check_cli(cli, recording: Path):
     require(call("--version").endswith(VERSION), "Wrong CLI version")
     models = json.loads(call("list-models"))["models"]
     require([m["id"] for m in models if m["installed"]] == ["tiny"], "Missing offline model")
+    if ARCH == "x86":
+        require([m["id"] for m in models] == ["tiny"] and models[0]["selected"], "Unexpected x86 model selection")
+        help_text = call("--help")
+        require("--speakers" not in help_text and "giga" not in help_text.lower(), "x64 options in x86 CLI help")
+        for option in (["--model", "giga"], ["--model", "gigaam-multilingual-v2"], ["--speakers"]):
+            failure = subprocess.run([cli, "transcribe", recording, *option, "--no-history"],
+                                     capture_output=True, timeout=15)
+            require(failure.returncode == 2 and not failure.stdout, "Unsupported x86 option accepted")
+        print("PASS x86 tinyASR-only CLI, unsupported options rejected before processing", flush=True)
     digest = sha256(recording)
     requests = [
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -313,7 +338,7 @@ def runner_test(setup: Path, portable: Path) -> None:
         raise RuntimeError("The uninstall worker did not finish")
 
     with tempfile.TemporaryDirectory() as work:
-        folder = Path(work) / "Проверка (x64)"
+        folder = Path(work) / f"Проверка ({ARCH})"
         folder.mkdir()
         recording = folder / "Проверка голоса #1.wav"
         recording.write_bytes((ROOT / ".build/win/fixture.wav").read_bytes())

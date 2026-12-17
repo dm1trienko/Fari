@@ -2,6 +2,7 @@
 """Build the pinned TinyASR cdylib and offline assets without rustup or global installs.
 
 python Windows/Packaging/TinyASR.py --output .build/win/publish --source .build/win/source/vendor/tinyasr
+Set FARI_ARCH=x86 for the 32-bit SSE2 build. Windows defaults to x64.
 On Apple Silicon, --mac-native builds the same C ABI for managed integration tests.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ CACHE = WORK / "downloads"
 VENDOR = ROOT / ".build/vendor"
 RUST = "1.100.1"
 DIST = "https://static.rust-lang.org/dist/2026-11-27"
-WIN = "x86_64-pc-windows-gnullvm"
+WINDOWS = {"x64": "x86_64-pc-windows-gnullvm", "x86": "i686-pc-windows-gnullvm"}
 MAC = "aarch64-apple-darwin"
 LLVM = "20261215"
 TINY = "58079749c5b6b7a42b5fba3a7d14f9e65af2baa1"
@@ -33,6 +34,7 @@ COMPONENTS = {
     "rust-std-aarch64-apple-darwin": "8095a1b29a4ea8cc9233515a47aacc7708c2ff79a5b9b914242ce4dff1627b84",
     "rustc-x86_64-pc-windows-msvc": "89d7f3846c892f5c025dfbb8b9a0291895cf51c80441b9e9e4a1139b7218ea6c",
     "rust-std-x86_64-pc-windows-gnullvm": "3bb7db0c0ccd10dd6f4c4f15929d0a0f7552e6972a3957121c3252d69369d3d7",
+    "rust-std-i686-pc-windows-gnullvm": "eaf7b6c082f95083fbd847c0bd9b0819706d86b90fc68024a509fae5c532c5c7",
 }
 WEIGHTS = {
     "en-ru-uk.tzf": "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69",
@@ -112,26 +114,37 @@ def sources(destination: Path) -> None:
         shutil.copyfile(candidate, path)
 
 
-def verify_dll(llvm: Path, path: Path) -> None:
+def verify_dll(llvm: Path, path: Path, arch: str) -> None:
     tool = llvm / "bin" / ("llvm-readobj" + SUFFIX)
-    report = subprocess.check_output([str(tool), "--coff-exports", "--coff-imports", str(path)], text=True)
+    report = subprocess.check_output([str(tool), "--file-headers", "--coff-exports", "--coff-imports", str(path)], text=True)
+    machine, magic = {"x86": ("I386 (0x14C)", "0x10B"), "x64": ("AMD64 (0x8664)", "0x20B")}[arch]
+    if (f"Machine: IMAGE_FILE_MACHINE_{machine}" not in report or f"Magic: {magic}" not in report
+            or "IMAGE_FILE_DLL (0x2000)" not in report):
+        raise RuntimeError(f"Expected a Windows {arch} DLL at {path}")
     names = set(re.findall(r"^\s*Name: (\S+)", report, re.MULTILINE))
+    exports = set(re.findall(r"^Export \{[^}]*?\bName: (\S+)", report, re.MULTILINE))
     required = {"tinyasr_" + name for name in (
-        "version", "load", "free", "lang", "lang_count", "set_threads",
-        "session_new", "session_free", "session_push", "session_finish",
-        "file_new", "file_next", "file_lang", "file_free"
+        "version", "load", "free", "lang", "lang_count", "set_threads", "set_parallel_for", "chunk_ms",
+        "session_new", "session_free", "session_push", "session_finish", "session_lang",
+        "file_new", "file_next", "file_lang", "file_free", "file_progress"
     )}
-    if "Format: COFF-x86-64" not in report or not required.issubset(names):
-        raise RuntimeError(f"TinyASR x64 export validation failed. Missing {sorted(required - names)}")
+    if not required.issubset(exports):
+        raise RuntimeError(f"TinyASR {arch} export validation failed. Missing {sorted(required - exports)}")
     for name in names:
         dll = name.lower()
         if dll.endswith(".dll") and not dll.startswith("api-ms-win-") and dll not in {"kernel32.dll", "ntdll.dll"}:
             raise RuntimeError(f"Unexpected runtime dependency {name}")
 
 
-def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
+def build(stage: Path, output: Path, native: bool, source: Path | None, arch: str) -> None:
     host = "x86_64-pc-windows-msvc" if SUFFIX else MAC
-    target = MAC if native else WIN
+    target = MAC if native else WINDOWS[arch]
+    x86 = not native and arch == "x86"
+    if x86 and any((output / item).exists() for item in (
+        "tinyasr-avx2.dll", "Speech/TinyGiga-runtime.json", "Speech/giga-manifest.json",
+        "Speech/giga_worker.py", "licenses/GigaAM-MIT.txt"
+    )):
+        raise RuntimeError("The x86 output contains x64-only assets. Use a separate output directory.")
     compiler = rust_component("rustc", host, stage) / "bin" / ("rustc" + SUFFIX)
     sysroot = rust_component("rust-std", target, stage)
     src = stage / "tinyasr"
@@ -156,7 +169,10 @@ def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
         binary = stage / "tinyasr.dll"
         llvm = llvm_mingw(stage)
         env["PATH"] = str(llvm / "bin") + os.pathsep + env["PATH"]
-        flags += ["-C", "strip=symbols", "-C", "linker=x86_64-w64-mingw32-clang" + SUFFIX,
+        # The pinned i686 target enables SSE and SSE2. Use its baseline
+        # without requiring later instruction sets, even on a modern host.
+        cpu = target.split("-")[0]
+        flags += ["-C", "strip=symbols", "-C", f"linker={cpu}-w64-mingw32-clang" + SUFFIX,
                   "-C", "link-arg=-Wl,--no-insert-timestamp"]
         if SUFFIX:
             # rustc embeds the source names of panic sites. Use the same
@@ -170,14 +186,15 @@ def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
         shutil.copyfile(notice, licenses / notice.name)
     subprocess.run([str(compiler), *flags, "-o", str(binary), "src/lib.rs"], cwd=src, env=env, check=True)
     if not native:
-        verify_dll(llvm, binary)
+        verify_dll(llvm, binary, arch)
+    if not native and not x86:
         # Keep the generic x64 binary intact. Select no machine-specific
         # instruction other than AVX2 and its prerequisites. Avoid native
         # CPU flags so cross-builds and Windows builds use the same target.
         accelerated = stage / "tinyasr-avx2.dll"
         subprocess.run([str(compiler), *flags, "-C", "target-feature=+avx2",
                         "-o", str(accelerated), "src/lib.rs"], cwd=src, env=env, check=True)
-        verify_dll(llvm, accelerated)
+        verify_dll(llvm, accelerated, arch)
         shutil.copyfile(accelerated, output / accelerated.name)
         print(f"{accelerated.name}: {digest(accelerated)} ({target})")
     shutil.copyfile(binary, output / binary.name)
@@ -188,16 +205,20 @@ def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
         (resources / name).write_bytes(data)
     # No optional model is fetched at build time. The UI can install either
     # pinned snapshot later. Normalize Git-for-Windows CRLF before verification.
-    for relative, checksum in (
+    optional_assets = () if x86 else (
         ("Windows/Packaging/TinyGiga-runtime.json", "78fe63a9520fcd70047f89b83b6429ce638f95ad9c7767d118e811e6e150b2a5"),
         ("scripts/giga-manifest.json", "215f3900fa000dee97b258691a9e725555693b918ab786a955e0b4745a6a93fa"),
         ("Runtime/giga_worker.py", "8b65650ac0d23c1e911627b8e3460651f50ede909ca72f935db5f82faf6f95c8"),
-    ):
+    )
+    for relative, checksum in optional_assets:
         data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(data).hexdigest() != checksum:
             raise RuntimeError(f"Unexpected revision of {relative}")
         (resources / Path(relative).name).write_bytes(data)
-    for name in ("Rust-stdlib-COPYRIGHT.html", "Silero-VAD-MIT.txt", "GigaAM-MIT.txt"):
+    notices = ["Rust-stdlib-COPYRIGHT.html", "Silero-VAD-MIT.txt"]
+    if not x86:
+        notices.append("GigaAM-MIT.txt")
+    for name in notices:
         (licenses / name).write_bytes((ROOT / "licenses" / name).read_bytes().replace(b"\r\n", b"\n"))
     shutil.copyfile(src / "LICENSE", licenses / "TinyASR-GPL-3.0.txt")
     shutil.copyfile(src / "README.md", licenses / "TinyASR-README.md")
@@ -220,9 +241,12 @@ def main():
     mac = platform.system() == "Darwin" and platform.machine() == "arm64"
     if not mac and (args.mac_native or not SUFFIX or platform.machine().lower() not in ("amd64", "x86_64")):
         parser.error("Use Windows x64 or Apple Silicon macOS")
+    arch = "x64" if args.mac_native else os.environ.get("FARI_ARCH", "x64").strip().lower()
+    if arch not in WINDOWS:
+        parser.error("FARI_ARCH must be x64 or x86")
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="stage-", dir=WORK) as tmp:
-        build(Path(tmp), args.output.resolve(), args.mac_native, args.source.resolve() if args.source else None)
+        build(Path(tmp), args.output.resolve(), args.mac_native, args.source.resolve() if args.source else None, arch)
 
 
 if __name__ == "__main__":

@@ -302,7 +302,13 @@ public static class DictationTests
 
         var cancelled = new Platform();
         await using var stop = new Dictation(cancelled, missing, work);
-        await stop.StartAsync(RecorderSource.Mic(), "giga");
+        if (TranscriptModels.TinyOnly)
+        {
+            try { await stop.StartAsync(RecorderSource.Mic(), "giga"); }
+            catch (InvalidOperationException ex) when (ex.Message == TranscriptModels.TinyOnlyMessage) { }
+            Check(!cancelled.Opened.Task.IsCompleted, "x86 opened a microphone for an unsupported model");
+        }
+        await stop.StartAsync(RecorderSource.Mic(), TranscriptModels.TinyOnly ? "tiny" : "giga");
         cancelled.Send(packet);
         var answer = await stop.StopAsync(new CancellationToken(canceled: true));
         Check(answer.Error != null && Read(answer, work).Length == 960, "Cancellation interrupted WAV finalization.");
@@ -329,7 +335,7 @@ public static class DictationTests
     {
         string? configured = Environment.GetEnvironmentVariable("FARI_SPEECH_DIR");
         var root = Path.GetFullPath(configured ?? AppContext.BaseDirectory);
-        string? extra = Environment.GetEnvironmentVariable("FARI_SPEECH_GIGA_MODELS");
+        string? extra = TranscriptModels.TinyOnly ? null : Environment.GetEnvironmentVariable("FARI_SPEECH_GIGA_MODELS");
         using var speech = new SpeechService(root, extra ?? Path.Combine(work, "models"));
         if (configured == null && !speech.AvailableModels.Contains("tiny")) return;
         string? fixture = Environment.GetEnvironmentVariable("FARI_SPEECH_WAV");

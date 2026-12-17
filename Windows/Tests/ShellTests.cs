@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Threading;
@@ -179,6 +180,7 @@ internal static class ShellTests
         try
         {
             await CheckDamagedPreferences(root);
+            if (TranscriptModels.TinyOnly) await CheckSharedPreferences(root);
             var paths=AppPaths.FromRoot(root);
             var devices=new Devices();
             var host=new SessionHost(paths,devices,Environment.GetEnvironmentVariable("FARI_SPEECH_DIR"),false);
@@ -243,6 +245,7 @@ internal static class ShellTests
             Check(Find<Button>(main,"recognize.open").IsEffectivelyEnabled &&
                 main.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.IsEffectivelyVisible && t.Text=="Речь не распознана"),
                 "A silent transcript looked like an unprocessed recording");
+            CheckRecognitionMenus(main);
             string originalModel=host.Model;
             var picker=HistoryPage.RecordingModelPicker(["tiny","giga","gigaMultilingual"],"giga");
             Check(picker.SelectedIndex==1 && picker.SelectedItem as string=="GigaAM v4","Wrong initial retry model");
@@ -312,6 +315,57 @@ internal static class ShellTests
         Check(host.Files.Entries.Count==0 && files.All(File.Exists),"File queue touched source media");
         host.Files.SetPaused(false);
         host.Go(Section.Record);
+    }
+
+    private static void CheckRecognitionMenus(Window window)
+    {
+        Control[] Menu(string id)
+        {
+            var anchor=Find<Button>(window,id);
+            Click(window,id);
+            if (FlyoutBase.GetAttachedFlyout(anchor) is not Flyout { IsOpen:true, Content:Control body } flyout)
+                throw new InvalidOperationException("Menu not open: "+id);
+            var contents=body.GetVisualDescendants().OfType<Control>().ToArray();
+            flyout.Hide();
+            Flush(window);
+            return contents;
+        }
+        bool optional=!TranscriptModels.TinyOnly;
+        var models=Menu("speech.model").Select(c=>AutomationProperties.GetAutomationId(c)).ToHashSet();
+        Check(models.Contains("speech.tiny") && models.Contains("language.auto") &&
+            models.Contains("speech.giga")==optional && models.Contains("speech.gigaMultilingual")==optional,
+            "Wrong models or languages in toolbar");
+        var voice=Menu("voice.source").Select(c=>AutomationProperties.GetAutomationId(c)).ToHashSet();
+        Check(voice.Contains("voice.manual") && voice.Contains("voice.styles")==optional,"Dictation menu did not match architecture");
+        var retry=Menu("recognize.open");
+        Check(retry.Any(c=>AutomationProperties.GetAutomationId(c)=="recognize.start") &&
+            retry.OfType<CheckBox>().Any(c=>c.Content as string=="Различать голоса")==optional,
+            "Wrong speaker options in recording history");
+    }
+
+    private static async Task CheckSharedPreferences(string root)
+    {
+        var isolated=AppPaths.FromRoot(Path.Combine(root,"shared-settings"));
+        var store=new PreferencesStore(isolated);
+        var style=new StyleProfile { Style=TranscriptStyle.Personal, Rules="Сохранить текст" };
+        store.Save(new Preferences { Model="gigaMultilingual", AutoSpeakers=true, Style=style });
+        await using (var headless=new SessionHost(isolated,new Devices(),interactive:false))
+        {
+            await headless.InitializeAsync();
+            Check(headless.Model=="tiny" && headless.AvailableModels.All(m=>m=="tiny") && !headless.AutoSpeakers &&
+                !headless.SpeakersInstalled && headless.Files.RecognizeSpeakers==null && headless.Files.EditText==null,
+                "x86 offered x64 services");
+            headless.Model="tiny";
+            headless.SetLanguage("en");
+        }
+        var original=store.Read();
+        Check(original.Model=="gigaMultilingual" && original.AutoSpeakers && original.Style==style && original.Language=="en",
+            "x86 overwrote x64 settings");
+        var pending=new RecorderPreparation { Model="giga", Speakers=true, SmartName=true, Convert=true };
+        var retry=SessionHost.ResumePlan(pending);
+        Check(retry is { Model:"tiny", Speakers:false, SmartName:true, Convert:true } && pending.Model=="giga" &&
+            pending.Speakers && SessionHost.ResumePlan(pending with { Model=null }).Model==null,
+            "x86 changed pending metadata on read or started an unrequested transcription");
     }
 
     private static async Task CheckDamagedPreferences(string root)
