@@ -3,8 +3,8 @@ using System.Text.Json;
 
 namespace Fari;
 
-// On rapid code switching a full re-decode can omit the entire previous
-// sentence. Never promote a partial to final text. Recheck the missing audio
+// On language switches a full re-decode can omit an entire sentence at
+// either end. Never promote a partial to final text. Recheck the missing audio
 // once in isolation and accept only a matching, independently final result.
 internal sealed class TinyBoundary(string language)
 {
@@ -14,7 +14,9 @@ internal sealed class TinyBoundary(string language)
     private double lastEnd;
     private string lastText = "";
     private readonly record struct Sentence(string Text, double Start, double End);
+    private readonly record struct Ending(Sentence Anchor, Sentence Tail, int Words, bool Growing);
     private Sentence? open;
+    private Ending? ending;
     private string? previous;
 
     internal void Remember(ReadOnlySpan<float> pcm)
@@ -32,6 +34,7 @@ internal sealed class TinyBoundary(string language)
 
     internal void Changed(string next)
     {
+        ending = null;
         if (next != language && previous == null) previous = language;
         else
         {
@@ -44,16 +47,26 @@ internal sealed class TinyBoundary(string language)
 
     internal void Clear() => Array.Clear(history);
 
-    internal void Partial(JsonElement words)
+    internal void Partial(JsonElement words, JsonElement tail = default)
     {
-        // Only the most recent full-context words can indicate a gap.
-        // Ignore the streaming tail, incomplete utterances and short tokens.
+        // Only complete full-context sentences can indicate a missing prefix.
+        // A growing stream tail is evidence for a separate final audio check.
+        var prior = ending;
+        ending = null;
         previous = null;
         open = default;
-        if (words.GetArrayLength() is < 3 or > 70) return;
+        if (words.GetArrayLength() is < 1 or > 70) return;
         string? end = words[words.GetArrayLength() - 1].GetProperty("text").GetString();
-        if (!string.IsNullOrEmpty(end) && ".!?".Contains(end[^1]))
-            open = new(Text(words), Start(words), End(words));
+        if (string.IsNullOrEmpty(end) || !".!?".Contains(end[^1])) return;
+        var sentence = new Sentence(Text(words), Start(words), End(words));
+        if (words.GetArrayLength() >= 3) open = sentence;
+        if (tail.ValueKind != JsonValueKind.Array || tail.GetArrayLength() is < 2 or > 24) return;
+        var suffix = new Sentence(Text(tail), Start(tail), End(tail));
+        if (suffix.Start - sentence.End < .1 || suffix.Text.Length == 0) return;
+        bool growing = prior is { } old && old.Anchor == sentence && old.Tail.Start == suffix.Start &&
+            suffix.End > old.Tail.End && suffix.Text.Length > old.Tail.Text.Length &&
+            suffix.Text.StartsWith(old.Tail.Text, StringComparison.OrdinalIgnoreCase);
+        ending = new(sentence, suffix, tail.GetArrayLength(), growing);
     }
 
     private static string Text(JsonElement words)
@@ -68,6 +81,7 @@ internal sealed class TinyBoundary(string language)
 
     internal JsonElement? Commit(JsonElement words, Func<float[], string, JsonElement?> verify)
     {
+        ending = null;
         var old = open;
         open = default;
         var before = previous;
@@ -85,22 +99,79 @@ internal sealed class TinyBoundary(string language)
             return null;
 
         // Include up to one native pause window, excluding adjacent words.
-        long a = (long)Math.Round(Math.Max(after, start - .32) * Rate);
-        long b = (long)Math.Round(Math.Min(until, end + .32) * Rate);
+        var checkedWords = Decode(Math.Max(after, start - .32), Math.Min(until, end + .32), before, verify);
+        if (checkedWords is not { } final || Text(final) != expected) return null;
+        double first = Start(final), last = End(final);
+        if (first - after < .1 || until - last < .1 || Math.Abs(first - start) > .2 || Math.Abs(last - end) > .2)
+            return null;
+        return final;
+    }
+
+    // At EOF v3 can switch languages, keep the previous full sentence verbatim,
+    // and drop the later acoustic frames it was still decoding. Only investigate
+    // this specific loss. A revision, another commit or a nonempty new preview
+    // supersedes the old hypothesis and must not be extended.
+    internal JsonElement? ConfirmEnding(JsonElement events, Func<float[], string, JsonElement?> verify)
+    {
+        if (ending is not { Growing: true, Words: >= 3 } candidate) return null;
+        ending = null;
+        var (anchor, tail, count, _) = candidate;
+        double duration = position / (double)Rate;
+        double begin = Math.Max(anchor.End, tail.Start - TinySession.LeadSeconds);
+        // v3 refreshes its full result every 2.5 s. Limit the retry to one
+        // interval plus padding, and reject a stale tail (four 320 ms pauses).
+        if (anchor.Start < lastEnd || tail.End - tail.Start < .6 || duration - begin > 3 ||
+            tail.End > duration || duration - tail.End > 4 * .32) return null;
+        bool switched = false, frozen = false;
+        foreach (var item in events.EnumerateArray())
+        {
+            switch (item.GetProperty("type").GetString())
+            {
+                case "language":
+                    string? next = item.GetProperty("lang").GetString();
+                    if (switched || next is not ("ru" or "en") || next == language) return null;
+                    switched = true;
+                    break;
+                case "commit":
+                    var words = item.GetProperty("words");
+                    if (!switched || frozen || words.GetArrayLength() == 0 || Text(words) != anchor.Text ||
+                        Start(words) != anchor.Start || End(words) != anchor.End) return null;
+                    frozen = true;
+                    break;
+                case "partial":
+                    if (item.GetProperty("open").GetArrayLength() != 0 ||
+                        item.GetProperty("tail").GetArrayLength() != 0) return null;
+                    break;
+                default: return null;
+            }
+        }
+        if (!frozen) return null;
+        // Re-decode only the uncovered sound in both languages with the usual
+        // lead-in. The stream can stop in the middle of its final token.
+        var checkedWords = Decode(begin, duration, language, verify);
+        if (checkedWords is not { } final || final.GetArrayLength() < count || final.GetArrayLength() > count + 3 ||
+            Start(final) - anchor.End < .1 || Math.Abs(Start(final) - tail.Start) > .2 ||
+            End(final) < tail.End - .1 || End(final) > duration + .001) return null;
+        string text = Text(final);
+        return text.StartsWith(tail.Text, StringComparison.OrdinalIgnoreCase) &&
+            !anchor.Text.EndsWith(text, StringComparison.OrdinalIgnoreCase) ? final : null;
+    }
+
+    private JsonElement? Decode(double begin, double end, string expectedLanguage, Func<float[], string, JsonElement?> verify)
+    {
+        long a = (long)Math.Round(begin * Rate);
+        long b = (long)Math.Round(end * Rate);
         if (a < Math.Max(0, position - Capacity) || b > position || b <= a) return null;
         var pcm = new float[b - a];
         int offset = (int)(a % Capacity), n = Math.Min(pcm.Length, Capacity - offset);
         history.AsSpan(offset, n).CopyTo(pcm);
         history.AsSpan(0, pcm.Length - n).CopyTo(pcm.AsSpan(n));
         JsonElement? recognized;
-        try { recognized = verify(pcm, before); }
+        try { recognized = verify(pcm, expectedLanguage); }
         finally { Array.Clear(pcm); }
-        if (recognized is not { } final || final.GetArrayLength() == 0 || Text(final) != expected) return null;
+        if (recognized is not { } final || final.GetArrayLength() == 0) return null;
 
         double origin = a / (double)Rate;
-        double first = origin + Start(final), last = origin + End(final);
-        if (first - after < .1 || until - last < .1 || Math.Abs(first - start) > .2 || Math.Abs(last - end) > .2)
-            return null;
         double cursor = origin;
         foreach (var word in final.EnumerateArray())
         {

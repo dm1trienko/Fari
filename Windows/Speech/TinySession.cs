@@ -123,7 +123,7 @@ internal sealed unsafe class TinySession : IDisposable
         ObjectDisposedException.ThrowIf(session == 0, this);
         string previous = Text;
         mediaTime = supplied / 16_000d;
-        Receive(finish(session));
+        Receive(finish(session), finishing: true);
         if (Text.Length == 0) Text = previous;
         return Text;
     }
@@ -150,12 +150,21 @@ internal sealed unsafe class TinySession : IDisposable
         finally { free(file); }
     }
 
-    private void Receive(nint pointer)
+    private void Receive(nint pointer, bool finishing = false)
     {
         string json = Marshal.PtrToStringUTF8(pointer) ?? throw new InvalidDataException("Нет ответа tinyASR.");
         if (json == "[]") return;
         using var document = JsonDocument.Parse(json);
+        var ending = finishing ? boundary?.ConfirmEnding(document.RootElement, VerifyGap) : null;
         bool changed = false;
+        void AppendFinal(JsonElement words)
+        {
+            timeline?.Append(words);
+            if (!captureText) return;
+            SpeechTimeline.AppendText(committed, words);
+            pending.Clear();
+            changed = true;
+        }
         foreach (var item in document.RootElement.EnumerateArray())
         {
             switch (item.GetProperty("type").GetString())
@@ -165,21 +174,11 @@ internal sealed unsafe class TinySession : IDisposable
                     break;
                 case "commit":
                     var words = item.GetProperty("words");
-                    if (boundary?.Commit(words, VerifyGap) is { } confirmed)
-                    {
-                        timeline?.Append(confirmed);
-                        if (captureText) SpeechTimeline.AppendText(committed, confirmed);
-                    }
-                    timeline?.Append(words);
-                    if (captureText)
-                    {
-                        SpeechTimeline.AppendText(committed, words);
-                        pending.Clear();
-                        changed = true;
-                    }
+                    if (boundary?.Commit(words, VerifyGap) is { } confirmed) AppendFinal(confirmed);
+                    AppendFinal(words);
                     break;
                 case "partial":
-                    boundary?.Partial(item.GetProperty("open"));
+                    boundary?.Partial(item.GetProperty("open"), item.GetProperty("tail"));
                     if (!captureText) break;
                     pending.Clear();
                     SpeechTimeline.AppendText(pending, item.GetProperty("open"));
@@ -188,6 +187,7 @@ internal sealed unsafe class TinySession : IDisposable
                     break;
             }
         }
+        if (ending is { } final) AppendFinal(final);
         if (changed) Text = committed.Length == 0 ? pending.ToString()
             : pending.Length == 0 ? committed.ToString() : committed + " " + pending;
     }
