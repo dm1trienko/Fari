@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -93,16 +94,36 @@ def check_source_archive(archive: Path, unpack: Path | None = None):
     print(f"PASS {len(expected)} packaged project files match their Git blobs", flush=True)
 
 
+@contextmanager
+def temporary_build_tree():
+    # Windows releases transient PE and current-directory handles
+    # asynchronously. Only retry known, temporary sharing errors; a real
+    # cleanup failure still fails CI. Never stop unrelated build servers.
+    work = tempfile.TemporaryDirectory(prefix="Fari-")
+    try:
+        yield Path(work.name)
+    finally:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                work.cleanup()
+                break
+            except OSError as error:
+                if getattr(error, "winerror", None) not in {5, 32, 145} or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
+
+
 def check_rebuild(root: Path):
     """Rebuild the .NET payload without a checkout and compare the shipped PE files."""
     prefix = "Fari-" + VERSION + "-"
-    with tempfile.TemporaryDirectory(prefix="Fari-") as work:
-        src = Path(work) / "Сборка Fari"
+    with temporary_build_tree() as work:
+        src = work / "Сборка Fari"
         src.mkdir()
         check_source_archive(root / (prefix + "Windows-source.zip"), src)
         env = os.environ.copy()
         env.pop("SourceRevisionId", None)
-        subprocess.run([sys.executable, "-B", "Windows/Packaging/Build.py"], env=env, cwd=src, check=True)
+        subprocess.run([sys.executable, "-B", "Windows/Packaging/Build.py", "--isolated"], env=env, cwd=src, check=True)
         release = src / ".build/win/release"
         count = 0
         for suffix, directory, folder in (("Windows", "desktop", "Fari"), ("DeviceCheck", "device", "Fari-DeviceCheck")):
@@ -114,7 +135,8 @@ def check_rebuild(root: Path):
                     require(sha256(file) == expected, "Source rebuild differs: " + file.name)
                     count += 1
         require(count == 6, "Expected the desktop, CLI, diagnostics and three native dependencies")
-        print(f"PASS {count} identical application files rebuilt from the source ZIP without Git")
+    print(f"PASS {count} identical application files rebuilt from the source ZIP without Git")
+    print("PASS temporary source tree released and removed")
 
 
 def check_packages(location: Path, portable: Path):

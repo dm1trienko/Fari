@@ -34,16 +34,23 @@ def main() -> None:
     parser.add_argument("--resources", default=WORK / "resources", type=Path)
     parser.add_argument("--output", default=WORK / "release", type=Path)
     parser.add_argument("--test", action="store_true", help="run the x64 integration suite on Windows")
+    parser.add_argument("--isolated", action="store_true", help="release all build workers when using a temporary tree")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
     if revision := archived_revision():
         env["SourceRevisionId"] = revision
+    if args.isolated:
+        # A reusable worker keeps its original current directory open on
+        # Windows even after dotnet publish returns. Scope this to the probe.
+        env["MSBUILDDISABLENODEREUSE"] = "1"
     if args.test and os.name != "nt":
         parser.error("--test requires a Windows runner. See Windows/TESTING.md for cross-platform tests.")
 
     def invoke(*cmd) -> None:
+        if args.isolated and cmd[:2] in (("dotnet", "restore"), ("dotnet", "build"), ("dotnet", "publish")):
+            cmd = (*cmd, "--disable-build-servers")
         print("+", *cmd, flush=True)
         subprocess.run(cmd, cwd=WINDOWS, env=env, check=True)
 
