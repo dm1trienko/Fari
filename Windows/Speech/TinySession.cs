@@ -33,8 +33,18 @@ internal sealed unsafe class TinySession : IDisposable
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static double AudioClock() => mediaTime;
 
-    private static string Library(string root) =>
-        Path.Combine(root, OperatingSystem.IsMacOS() ? "libtinyasr.dylib" : "tinyasr.dll");
+    internal static string Library(string root)
+    {
+        if (OperatingSystem.IsMacOS()) return Path.Combine(root, "libtinyasr.dylib");
+        // The managed runtime checks CPU and OS vector support. Never try to
+        // load the AVX2 build on an older processor, even as a feature probe.
+        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+        {
+            string accelerated = Path.Combine(root, "tinyasr-avx2.dll");
+            if (File.Exists(accelerated)) return accelerated;
+        }
+        return Path.Combine(root, "tinyasr.dll");
+    }
 
     internal static bool Available(string root) =>
         File.Exists(Library(root)) && File.Exists(Path.Combine(root, "Speech", "en-ru-uk.tzf"))

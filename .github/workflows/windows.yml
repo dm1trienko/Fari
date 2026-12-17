@@ -57,7 +57,7 @@ jobs:
           name: windows-media
           path: .build/win
       - name: Prepare offline recognition for the captured conversation
-        run: python Windows/Packaging/TinyASR.py --compare-cpu --output .build/win/resources --source .build/win/source/vendor/tinyasr
+        run: python Windows/Packaging/TinyASR.py --output .build/win/resources --source .build/win/source/vendor/tinyasr
       - name: Build recorder tests and the independent signal generator
         shell: pwsh
         working-directory: Windows

@@ -11,6 +11,12 @@ public static partial class RecordingTests
     {
         string data = MediaFixtureRoot();
         Console.WriteLine($"processors={Environment.ProcessorCount} avx2={Avx2.IsSupported}");
+        string resources = Path.Combine(data, "resources");
+        string selected = Avx2.IsSupported ? "tinyasr-avx2.dll" : "tinyasr.dll";
+        Check(TinySession.Library(resources) == Path.Combine(resources, selected) &&
+              File.Exists(Path.Combine(resources, "tinyasr.dll")) &&
+              File.Exists(Path.Combine(resources, "tinyasr-avx2.dll")), "wrong native library selection");
+        Console.WriteLine("Selected " + selected);
         if (!Avx2.IsSupported)
         {
             Console.WriteLine("INFO AVX2 unavailable, only the generic build can run on this CPU.");
@@ -22,6 +28,7 @@ public static partial class RecordingTests
             foreach (string name in new[] { "tinyasr", "tinyasr-avx2" })
             {
                 string path = temp.CreateSubdirectory(name).FullName;
+                Check(TinySession.Library(path) == Path.Combine(path, "tinyasr.dll"), "generic CPU fallback failed");
                 Directory.CreateDirectory(Path.Combine(path, "Speech"));
                 File.Copy(Path.Combine(data, "resources", name + ".dll"), Path.Combine(path, "tinyasr.dll"));
                 foreach (string asset in new[] { "en-ru-uk.tzf", "silero_vad.onnx" })

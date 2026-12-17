@@ -35,7 +35,7 @@ INTEROP = ["Sources/FariMCP/main.swift"] + [
     ("Models", "Tree", "Store", "Writer", "WriterClock", "WriterWAV", "OutputDSP", "Media", "MediaIntegrity")
 ]
 RESOURCES = [
-    "Media/ffmpeg.exe", "Media/ffprobe.exe", "tinyasr.dll", "Speech/TinyGiga-runtime.json",
+    "Media/ffmpeg.exe", "Media/ffprobe.exe", "tinyasr.dll", "tinyasr-avx2.dll", "Speech/TinyGiga-runtime.json",
     "Speech/silero_vad.onnx", "Speech/en-ru-uk.tzf", "Speech/giga_worker.py", "Speech/giga-manifest.json",
     "licenses/FFmpeg-LGPL-2.1.txt", "licenses/FFmpeg-NOTICE.txt", "licenses/GigaAM-MIT.txt",
     "licenses/LLVM.txt", "licenses/MinGW-w64-COPYING.txt", "licenses/Rust-stdlib-COPYRIGHT.html",
