@@ -117,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get install -y --no-install-recommends espeak-ng rhvoice rhvoice-russian sox libsox-fmt-base
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends espeak-ng rhvoice rhvoice-russian sox libsox-fmt-base ffmpeg
           espeak-ng -v en-us -s 150 -w test-en.wav "The meeting starts tomorrow morning. We bought two tickets for the train."
           sox -D test-en.wav -r 48000 -b 16 -c 1 media-drop/fixture.wav gain -3
           espeak-ng -v ru -s 140 -w test-ru.wav "Доброе утро. Сегодня мы встречаемся в понедельник в десять часов. Проверьте запись и сохраните файл."
@@ -125,6 +125,9 @@ jobs:
           sox -D test-ru.wav -r 48000 -b 16 -c 1 media-drop/formant.wav gain -3
           printf '%s\n' 'Мы планируем поездку на поезде. Билеты на поезд покупаем завтра.' | RHVoice-test -p Elena -o control.wav
           sox -D control.wav -r 48000 -b 16 -c 1 media-drop/russian.wav gain -3
+          # Only the test host encodes Opus. Both distributions must decode it offline.
+          ffmpeg -nostdin -v error -i media-drop/russian.wav -fflags +bitexact -flags:a +bitexact \
+            -map_metadata -1 -c:a libopus -application voip -b:a 24k -f ogg media-drop/voice.ogg
           sox -D media-drop/russian.wav -r 16000 -b 16 -c 1 media-drop/russian-16.wav
           sox -D media-drop/russian.wav paused-ru.wav pad 0 2
           sox -D media-drop/fixture.wav paused-en.wav pad 0 2
@@ -177,7 +180,7 @@ jobs:
         run: python Windows/Packaging/NSIS.py
       - name: Build setup, portable, diagnostics and source archives
         run: python Windows/Packaging/Bundle.py --makensis .build/win/tools/nsis-3.13/makensis.exe --output dist/windows
-      - name: Rebuild from source ZIP, verify setup, GUI, CLI, MCP, upgrade and uninstall
+      - name: Rebuild from source ZIP, verify setup, GUI, CLI, MCP, Ogg Opus, upgrade and uninstall
         run: python Windows/Packaging/Verify.py --rebuild --runner-test --output dist/windows
       - name: Start and stop an actual WASAPI session isolated to an idle child
         if: "!cancelled() && steps.publish.outcome == 'success'"

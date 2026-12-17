@@ -34,8 +34,8 @@ internal struct ProcessAudioVariant
 internal interface IAudioAgileObject { }
 
 // 20348 is the documented floor. Updated Windows 10 2004–22H2 systems may
-// also provide the virtual interface. Check once per process, never on a UI
-// thread. A caller cancelling a device refresh must not cancel other waiters.
+// also provide the virtual interface. Share one discovery per process, never
+// on a UI thread. Cancelling a device refresh must not cancel other waiters.
 internal sealed class ProcessLoopbackAvailability(int build, Action<CancellationToken> activate,
     TimeSpan? timeout = null)
 {
@@ -55,10 +55,30 @@ internal sealed class ProcessLoopbackAvailability(int build, Action<Cancellation
     }
 
     internal static async Task<bool> CheckAsync(Action<CancellationToken> activate, TimeSpan limit,
-        Action<Exception>? reportFailure = null)
+        Action<Exception>? reportFailure = null, Action? retrying = null, TimeSpan? firstWindow = null)
     {
         using var deadline = new CancellationTokenSource(limit);
-        var ct = deadline.Token;
+        using var first = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var window = firstWindow ?? TimeSpan.FromSeconds(3);
+        if (window < limit) first.CancelAfter(window);
+        Exception? failure = await AttemptAsync(activate, first.Token).ConfigureAwait(false);
+        // A cold x86 endpoint can leave the first COM call without a reply.
+        // Only this self-probe (no Start or microphone) gets a fresh worker.
+        // A returned HRESULT or explicit refusal is final. Both attempts
+        // share the original deadline, and a late first result cannot win.
+        if (failure is OperationCanceledException && first.IsCancellationRequested && !deadline.IsCancellationRequested)
+        {
+            retrying?.Invoke();
+            failure = await AttemptAsync(activate, deadline.Token).ConfigureAwait(false);
+        }
+        if (deadline.IsCancellationRequested) failure = new TimeoutException();
+        if (failure == null) return true;
+        reportFailure?.Invoke(failure.GetBaseException());
+        return false;
+    }
+
+    private static async Task<Exception?> AttemptAsync(Action<CancellationToken> activate, CancellationToken ct)
+    {
         // Activation waits synchronously for a COM completion. Keep the pool
         // available for that completion and the deadline even on a cold VM.
         var worker = Task.Factory.StartNew<Exception?>(() =>
@@ -74,13 +94,8 @@ internal sealed class ProcessLoopbackAvailability(int build, Action<Cancellation
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         // Bound discovery even if an OS call itself blocks. Late COM results
         // are still disposed by the worker and cannot enable a failed probe.
-        Exception? failure;
-        try { failure = await worker.WaitAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException error) { failure = error; }
-        if (ct.IsCancellationRequested) failure = new TimeoutException();
-        if (failure == null) return true;
-        reportFailure?.Invoke(failure.GetBaseException());
-        return false;
+        try { return await worker.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException error) { return error; }
     }
 }
 
@@ -99,20 +114,30 @@ internal static class ProcessLoopback
     [DllImport("ole32.dll", ExactSpelling = true)]
     private static extern void CoUninitialize();
 
-    internal static void Probe(CancellationToken ct)
+    internal static void Probe(CancellationToken ct) => Probe(ct, null);
+
+    internal static void Probe(CancellationToken ct, Action<string>? stage)
     {
         ct.ThrowIfCancellationRequested();
+        stage?.Invoke("mta");
         Marshal.ThrowExceptionForHR(CoInitializeEx(0, 0)); // COINIT_MULTITHREADED
         try
         {
+            // Bind the endpoint service on this MTA just as WasapiInput does.
+            // A machine without a default endpoint can still isolate a process.
+            using var devices = new MMDeviceEnumerator();
+            ct.ThrowIfCancellationRequested();
+            stage?.Invoke("activation");
             // Only our own process tree, with the same format as WasapiInput.
             // Never call Start, acquire a capture buffer or open a microphone.
             using var signal = new AutoResetEvent(false);
             using var client = Activate(Environment.ProcessId, exclude: false, ct);
             ct.ThrowIfCancellationRequested();
+            stage?.Invoke("initialize");
             var flags = CapturePlan.For(RecorderSource.System, processLoopback: true).Timing(true).Flags;
             client.Initialize(AudioClientShareMode.Shared, flags, 0, 0, new WaveFormat(AudioClock.Rate, 16, 2), Guid.Empty);
             client.SetEventHandle(signal.SafeWaitHandle.DangerousGetHandle());
+            stage?.Invoke("ready");
         }
         finally { CoUninitialize(); }
     }

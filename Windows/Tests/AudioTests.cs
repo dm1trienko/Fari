@@ -140,6 +140,45 @@ public static class AudioTests
         Check(!await ProcessLoopbackAvailability.CheckAsync(ct => ct.WaitHandle.WaitOne(),
             TimeSpan.FromMilliseconds(50), e => reason = e) && reason is TimeoutException,
             "probe timeout indistinguishable from an unavailable interface");
+
+        // Model a cold COM activation stuck in a synchronous call. The replacement
+        // must finish independently. No late success may override its refusal.
+        foreach (bool allow in new[] { true, false })
+        {
+            int calls = 0, retries = 0, originalThread = 0;
+            reason = null;
+            var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var result = await ProcessLoopbackAvailability.CheckAsync(ct =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1)
+                    {
+                        originalThread = Environment.CurrentManagedThreadId;
+                        unblock.Task.Wait();
+                        finished.SetResult();
+                        return;
+                    }
+                    Check(originalThread != Environment.CurrentManagedThreadId && !ct.IsCancellationRequested,
+                        "the replacement reused the stalled activation");
+                    if (!allow) throw new COMException("denied", unchecked((int)0x80070005));
+                }, TimeSpan.FromSeconds(5), e => reason = e, () => retries++, TimeSpan.FromMilliseconds(250));
+                Check(result == allow && calls == 2 && retries == 1 &&
+                    (allow ? reason == null : reason is COMException { HResult: unchecked((int)0x80070005) }),
+                    "lost reply must get one bounded self-probe, preserving any refusal");
+            }
+            finally { unblock.TrySetResult(); }
+            await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        int silent = 0;
+        Check(!await ProcessLoopbackAvailability.CheckAsync(ct =>
+        {
+            Interlocked.Increment(ref silent);
+            ct.WaitHandle.WaitOne();
+        }, TimeSpan.FromSeconds(1), e => reason = e, firstWindow: TimeSpan.FromMilliseconds(250)) &&
+            reason is TimeoutException && silent == 2, "two missing replies exceeded the shared activation budget");
+        Console.WriteLine("PASS bounded self-probe recovery, access refusal and late COM completion.");
     }
 
     private static void Routes()

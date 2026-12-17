@@ -73,11 +73,7 @@ internal static class Program
                 if (!processes) return Skip("process_loopback_unsupported");
                 // Newer CI hosts normally skip the Windows 10 capability probe.
                 // Exercise its real MTA activation here, before starting the child.
-                if (!WindowsAudioPlatform.RequiresProcessLoopbackProbe &&
-                    !await ProcessLoopbackAvailability.CheckAsync(ProcessLoopback.Probe,
-                        ProcessLoopbackAvailability.ActivationLimit, error =>
-                            Console.Error.WriteLine($"activation_error={error.GetType().Name} hr=0x{error.HResult:X8}"))
-                        .WaitAsync(limit.Token))
+                if (!WindowsAudioPlatform.RequiresProcessLoopbackProbe && !await CheckActivation().WaitAsync(limit.Token))
                 {
                     Console.Error.WriteLine("self_activation=FAIL measurement=NOT_MEASURED");
                     return Failure;
@@ -150,6 +146,18 @@ internal static class Program
         for (; ex != null; ex = ex.InnerException)
             if (codes.Contains(unchecked((uint)ex.HResult))) return true;
         return false;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static Task<bool> CheckActivation()
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        void Stage(string name) =>
+            Console.WriteLine($"activation_stage={name} elapsed_ms={elapsed.ElapsedMilliseconds}");
+        return ProcessLoopbackAvailability.CheckAsync(ct => ProcessLoopback.Probe(ct, Stage),
+            ProcessLoopbackAvailability.ActivationLimit, error =>
+                Console.Error.WriteLine($"activation_error={error.GetType().Name} hr=0x{error.HResult:X8}"),
+            () => Stage("retry_missing_reply"));
     }
 
     // Missing audio service, missing endpoint or disconnected driver. Permission

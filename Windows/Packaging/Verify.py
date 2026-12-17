@@ -166,7 +166,7 @@ def check_packages(location: Path, portable: Path):
                     "Installer contents differ: " + name)
 
 
-def check_cli(cli, recording: Path):
+def check_cli(cli, recording: Path, voice: Path):
     def call(*args, stdin=None):
         output = subprocess.run([str(cli), *args], input=stdin, check=True, stdout=subprocess.PIPE,
                                 text=True, encoding="utf-8", timeout=60)
@@ -211,6 +211,23 @@ def check_cli(cli, recording: Path):
             "A phrase is outside the input recording")
     require(sha256(recording) == digest, "Transcription modified the input")
     print("CLI, MCP, synthetic speech from a Unicode path and timestamps passed", flush=True)
+
+    # A WAV alone does not exercise the bundled demuxer and Opus decoder.
+    # Test the actual program in both the ZIP and the installed directory.
+    digest = sha256(voice)
+    with wave.open(str(ROOT / ".build/win/russian.wav"), "rb") as wav:
+        duration = wav.getnframes() / wav.getframerate()
+    result = json.loads(call("transcribe", str(voice), "--model", "tiny", "--language", "ru",
+                             "--output", "json", "--no-history"))
+    words = result["text"].lower()
+    markers = ("планиру", "поезд", "билет", "покупа", "завтра")
+    require(result["model"] == "tiny" and all(word in words for word in markers),
+            "The shipped CLI lost the control words in a compressed voice message")
+    phrases = result["phrases"]
+    require(phrases and all(p["text"].strip() and 0 <= p["start"] < p["end"] <= duration + .01 for p in phrases),
+            "Invalid timestamps for a compressed voice message")
+    require(sha256(voice) == digest, "Transcription modified the Ogg Opus input")
+    print("PASS Ogg Opus voice message, tinyASR 5/5, JSON timestamps and unchanged input", flush=True)
 
 
 def directory_hashes(root: Path):
@@ -342,9 +359,13 @@ def runner_test(setup: Path, portable: Path) -> None:
         folder.mkdir()
         recording = folder / "Проверка голоса #1.wav"
         recording.write_bytes((ROOT / ".build/win/fixture.wav").read_bytes())
+        voice = folder / "Голосовое сообщение № 1.ogg"
+        data_ogg = (ROOT / ".build/win/voice.ogg").read_bytes()
+        require(data_ogg.startswith(b"OggS") and b"OpusHead" in data_ogg[:64], "Expected an Ogg Opus fixture")
+        voice.write_bytes(data_ogg)
         with zipfile.ZipFile(portable) as package:
             package.extractall(folder)
-        check_cli(folder / "Fari/Fari.Cli.exe", recording)
+        check_cli(folder / "Fari/Fari.Cli.exe", recording, voice)
         run(folder / "Fari/Fari.exe", "--smoke-test")
         require(not location.exists() and not desktop.exists() and not menu.exists(),
                 "Portable startup unexpectedly installed the application")
@@ -356,7 +377,7 @@ def runner_test(setup: Path, portable: Path) -> None:
             for link, value in ((menu, "FariMenuLink"), (desktop, "FariDesktopLink")):
                 require(link.is_file() and winreg.QueryValueEx(entry, value)[0].lower() == sha256(link),
                         "Missing or unrecognized shortcut: " + value)
-        check_cli(location / "Fari.Cli.exe", recording)
+        check_cli(location / "Fari.Cli.exe", recording, voice)
     run(location / "Fari.exe", "--smoke-test")
     data.mkdir(exist_ok=True)
     sentinel = data / "retained.txt"
