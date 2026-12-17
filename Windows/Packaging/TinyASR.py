@@ -129,7 +129,7 @@ def verify_dll(llvm: Path, path: Path) -> None:
             raise RuntimeError(f"Unexpected runtime dependency {name}")
 
 
-def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
+def build(stage: Path, output: Path, native: bool, source: Path | None, compare_cpu: bool = False) -> None:
     host = "x86_64-pc-windows-msvc" if SUFFIX else MAC
     target = MAC if native else WIN
     compiler = rust_component("rustc", host, stage) / "bin" / ("rustc" + SUFFIX)
@@ -171,6 +171,16 @@ def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
     subprocess.run([str(compiler), *flags, "-o", str(binary), "src/lib.rs"], cwd=src, env=env, check=True)
     if not native:
         verify_dll(llvm, binary)
+        if compare_cpu:
+            # Keep the generic x64 binary intact. Select no machine-specific
+            # instruction other than AVX2 and its prerequisites. Avoid native
+            # CPU flags so cross-builds and Windows builds use the same target.
+            accelerated = stage / "tinyasr-avx2.dll"
+            subprocess.run([str(compiler), *flags, "-C", "target-feature=+avx2",
+                            "-o", str(accelerated), "src/lib.rs"], cwd=src, env=env, check=True)
+            verify_dll(llvm, accelerated)
+            shutil.copyfile(accelerated, output / accelerated.name)
+            print(f"{accelerated.name}: {digest(accelerated)} ({target})")
     shutil.copyfile(binary, output / binary.name)
     for name, checksum in WEIGHTS.items():
         data = gzip.decompress((src / "models" / (name + ".gz")).read_bytes())
@@ -207,13 +217,15 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source", type=Path, help="copy the pinned engine source and compressed models here")
     parser.add_argument("--mac-native", action="store_true", help="native Apple Silicon integration tests only")
+    parser.add_argument("--compare-cpu", action="store_true", help="also build a Windows AVX2 variant for comparison")
     args = parser.parse_args()
     mac = platform.system() == "Darwin" and platform.machine() == "arm64"
     if not mac and (args.mac_native or not SUFFIX or platform.machine().lower() not in ("amd64", "x86_64")):
         parser.error("Use Windows x64 or Apple Silicon macOS")
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="stage-", dir=WORK) as tmp:
-        build(Path(tmp), args.output.resolve(), args.mac_native, args.source.resolve() if args.source else None)
+        build(Path(tmp), args.output.resolve(), args.mac_native, args.source.resolve() if args.source else None,
+              args.compare_cpu)
 
 
 if __name__ == "__main__":

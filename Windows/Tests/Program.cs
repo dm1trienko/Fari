@@ -32,6 +32,16 @@ public static class Program
                 RecordingTests.CheckCable(new WindowsAudioPlatform()).GetAwaiter().GetResult();
                 return 0;
             }
+            if (args is ["--compare-cpu"])
+            {
+                Test("tinyASR CPU variants", RecordingTests.CompareCpu).GetAwaiter().GetResult();
+                return 0;
+            }
+            if (args is ["--play-cable-speech"])
+            {
+                RecordingTests.PlayCableSpeech().GetAwaiter().GetResult();
+                return 0;
+            }
             if (args is ["--test-cable"])
             {
                 Test("WASAPI multitrack recording", RecordingTests.VirtualCable).GetAwaiter().GetResult();

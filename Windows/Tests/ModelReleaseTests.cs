@@ -56,6 +56,12 @@ internal static class ModelReleaseTests
         finally { temp.Delete(true); }
     }
 
+    internal static int RussianKeywords(string text)
+    {
+        string[] keywords = ["планиру", "поезд", "билет", "покупа", "завтра"];
+        return keywords.Count(word => text.Contains(word, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static async Task Speech(string root, string data, string input, string formant, CancellationToken ct)
     {
         string models = Path.Combine(data, "Speech");
@@ -78,11 +84,10 @@ internal static class ModelReleaseTests
             }
             var result = await speech.RecognizeAsync(input, source, name, ct: ct);
             string text = string.Join(" ", result.Select(p => p.Text));
-            string[] keywords = ["планиру", "поезд", "билет", "покупа", "завтра"];
-            int matches = keywords.Count(word => text.Contains(word, StringComparison.OrdinalIgnoreCase));
+            int matches = RussianKeywords(text);
             if (matches < 3 || !Timed(result, source, wave.Duration))
                 failures.Add($"{name} missed the Russian control or returned invalid timestamps");
-            Console.WriteLine($"Russian control {name} matched_keywords={matches}/{keywords.Length} phrases={result.Count}");
+            Console.WriteLine($"Russian control {name} matched_keywords={matches}/5 phrases={result.Count}");
 
             // Keep the difficult eSpeak sample even when a model filters out
             // the formant-synthesized voice. Report it separately from the
@@ -127,7 +132,9 @@ internal static class ModelReleaseTests
         var count = labels.Select(p => p.Speaker).Distinct().Count();
         Check(result.Count == phrases.Length && result.Zip(phrases).All(pair =>
             (pair.First with { Speaker = null }) == pair.Second), "Diarization changed original phrases");
-        Check(labels.Length >= 4 && count > 0, "Speaker module returned no usable labels");
+        Check(labels.Length >= 4 && count == 2 &&
+              labels.GroupBy(p => p.Speaker).All(turn => turn.Count() >= 2),
+              $"Expected two distinct voices with multiple labeled intervals. Got {count} voices");
         Check(digest.SequenceEqual(SHA256.HashData(File.ReadAllBytes(wav))) &&
               !Directory.EnumerateDirectories(Path.Combine(root, "Speaker Diarization"), ".analysis-*").Any(),
             "Speaker analysis changed the input or kept its temporary audio");

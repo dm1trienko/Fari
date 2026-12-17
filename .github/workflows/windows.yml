@@ -35,7 +35,8 @@ env:
 
 jobs:
   audio:
-    name: Verify WAV tracks and application isolation on a virtual cable
+    name: Verify live recording, application isolation and speech on a virtual cable
+    needs: media
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/windows/'))
@@ -51,6 +52,12 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: Windows/global.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-media
+          path: .build/win
+      - name: Prepare offline recognition for the captured conversation
+        run: python Windows/Packaging/TinyASR.py --compare-cpu --output .build/win/resources --source .build/win/source/vendor/tinyasr
       - name: Build recorder tests and the independent signal generator
         shell: pwsh
         working-directory: Windows
@@ -61,11 +68,13 @@ jobs:
             dotnet build $project -c Release --no-restore -warnaserror
             if ($LASTEXITCODE) { throw 'Build failed' }
           }
+      - name: Compare generic x64 and AVX2 on the same English and Russian files
+        run: ./Windows/Tests/bin/Release/net10.0/Fari.Tests.exe --compare-cpu
       - name: Check repeated recordings, process exclusion and the saved WAV files
         shell: pwsh
         run: |
           ./Windows/Tests/VirtualCable.ps1
-          'Verified two dual-track recordings and three-track application isolation around a bookmark. Virtual device only.' >> $env:GITHUB_STEP_SUMMARY
+          'Verified two dual-track recordings, three-track application isolation and a saved transcript from both sources. Virtual device only.' >> $env:GITHUB_STEP_SUMMARY
 
   media:
     name: FFmpeg for Windows

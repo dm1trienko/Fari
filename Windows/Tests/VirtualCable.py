@@ -78,6 +78,26 @@ def main():
         if selected.wait(timeout=10):
             raise RuntimeError("The selected renderer did not stop cleanly")
 
+    # Pass a known utterance through real application capture and the cable.
+    # Shut down the speaker before running the language model on both WAVs.
+    print("Record and transcribe a Russian conversation", flush=True)
+    with child([capture, "--play-cable-speech"]) as speaker:
+        wait_for(speaker, "SPEECH_READY")
+        with child([capture, "--test-cable"], FARI_CABLE_TEST_PID=str(speaker.pid),
+                   FARI_CABLE_SPEECH="1") as recorder:
+            wait_for(recorder, "CABLE_READY")
+            send(speaker, "PLAY")
+            wait_for(speaker, "SPEECH_DONE")
+            send(recorder, "STOP")
+            wait_for(recorder, "SPEECH_CLOSED")
+            speaker.stdin.close()
+            if speaker.wait(timeout=10):
+                raise RuntimeError("The speech renderer did not stop cleanly")
+            for line in recorder.stdout:
+                print(line.rstrip(), flush=True)
+            if recorder.wait(timeout=20):
+                raise RuntimeError("The saved conversation failed transcription checks")
+
 
 if __name__ == "__main__":
     main()

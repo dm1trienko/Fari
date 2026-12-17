@@ -94,7 +94,8 @@ public static partial class RecordingTests
     internal static async Task VirtualCable()
     {
         Check(Console.IsInputRedirected, "missing coordinator");
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(80));
+        bool speech = Environment.GetEnvironmentVariable("FARI_CABLE_SPEECH") == "1";
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(speech ? 400 : 80));
         var ct = limit.Token;
         var platform = new WindowsAudioPlatform();
         var devices = await CheckCable(platform);
@@ -106,7 +107,7 @@ public static partial class RecordingTests
             for (int attempt = 0; attempt < 30 && app == null; attempt++)
             {
                 app = devices.Applications.SingleOrDefault(a => a.Pid == target && a.Rendering &&
-                    a.Name.StartsWith("Fari.DeviceCheck", StringComparison.OrdinalIgnoreCase));
+                    a.Name.StartsWith(speech ? "Fari.Tests" : "Fari.DeviceCheck", StringComparison.OrdinalIgnoreCase));
                 if (app == null)
                 {
                     await Task.Delay(100, ct);
@@ -124,17 +125,18 @@ public static partial class RecordingTests
             var probe = new CableProbe(platform);
             await using var engine = new RecordingEngine(probe, store);
             var cable = RecorderSource.Mic(devices.Inputs.Single().Uid, "Virtual cable");
-            var system = RecorderSource.System;
+            var system = speech ? selected ?? throw new InvalidOperationException("Missing speech renderer")
+                : RecorderSource.System;
             var profile = new RecorderProfile
             {
                 Mode = RecorderMode.Conversation, Sources = [cable, system], Quality = RecorderQuality.Wav,
                 AutoTranscribe = false, FallbackMic = false
             };
-            if (selected != null) profile.Sources.Add(selected);
+            if (selected != null && !speech) profile.Sources.Add(selected);
             await engine.StartAsync(profile, ct);
             Check(engine.Status.Phase == RecordingPhase.Recording, "recording both WASAPI streams");
             Console.WriteLine("CABLE_READY");
-            if (selected != null)
+            if (selected != null && !speech)
             {
                 Check(await Console.In.ReadLineAsync(ct) == "MARK", "missing application boundary");
                 engine.Mark("Second renderer");
@@ -145,6 +147,12 @@ public static partial class RecordingTests
             Check(await Console.In.ReadLineAsync(ct) == "STOP", "the independent generator exited unexpectedly");
             await Task.Delay(500, ct);
             var session = await engine.StopAsync(ct) ?? throw new InvalidOperationException("No recording");
+            if (speech)
+            {
+                Console.WriteLine("SPEECH_CLOSED");
+                await VerifyRecordedSpeech(root, store, session, ct);
+                return;
+            }
             probe.Report(selected != null);
             Check(session.Tracks.Count == profile.Sources.Count, "missing audio track");
             var a = Samples(store, session, cable.Id);
