@@ -234,17 +234,39 @@ internal sealed partial class GigaModels
 
     private static async Task Probe(ProcessStartInfo command, CancellationToken token)
     {
+        bool worker = command.ArgumentList.Contains("--model-dir");
         using var child = Process.Start(command) ?? throw new InvalidOperationException("Не удалось проверить GigaAM.");
         child.StandardInput.Close();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(4));
         using var cancel = timeout.Token.Register(() => Stop(child));
-        Task drainOut = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-        Task drainErr = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        // This is the installer probe with closed stdin, never an audio job.
+        // Keep only a bounded diagnostic for the exception, not a disk log.
+        static async Task<string> Tail(StreamReader input)
+        {
+            var buffer = new char[2048];
+            string tail = "";
+            int n;
+            while ((n = await input.ReadAsync(buffer.AsMemory())) > 0)
+            {
+                tail += new string(buffer, 0, n);
+                if (tail.Length > buffer.Length) tail = tail[^buffer.Length..];
+            }
+            return tail.Trim();
+        }
+        var drainOut = Tail(child.StandardOutput);
+        var drainErr = Tail(child.StandardError);
         await child.WaitForExitAsync();
         await Task.WhenAll(drainOut, drainErr);
         token.ThrowIfCancellationRequested();
+        if (timeout.IsCancellationRequested)
+            throw new TimeoutException("Проверка GigaAM не завершилась за четыре минуты.");
         if (child.ExitCode != 0)
-            throw new InvalidOperationException("Не удалось запустить GigaAM. Проверь наличие Microsoft Visual C++ Redistributable x64 и свободное место.");
+        {
+            string message = worker ? "Не удалось открыть языковую модель GigaAM." :
+                "Не удалось запустить среду GigaAM. Проверь наличие Microsoft Visual C++ Redistributable x64.";
+            throw new InvalidOperationException(message,
+                new InvalidDataException($"GigaAM probe exit {child.ExitCode}. {await drainOut} {await drainErr}"));
+        }
     }
 }
