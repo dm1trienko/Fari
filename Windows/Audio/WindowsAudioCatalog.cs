@@ -35,7 +35,7 @@ internal static class WindowsAudioCatalog
             using var device = enumerator.GetDefaultAudioEndpoint(flow, Role.Multimedia);
             return device.ID;
         }
-        catch (COMException) { return null; }
+        catch (Exception ex) when (Unavailable(ex)) { return null; }
     }
 
     internal static AudioEndpoint Endpoint(MMDevice endpoint, string? defaultUid = null)
@@ -106,8 +106,13 @@ internal static class WindowsAudioCatalog
         return (inputs, outputs, AppTargets.Build(nodes, sessions, Environment.ProcessId));
     }
 
-    private static bool Unavailable(Exception error) => error is COMException or InvalidCastException
-        or InvalidComObjectException or UnauthorizedAccessException or NotSupportedException or ArgumentException;
+    // AudioSessionManager.RefreshSessions can return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)
+    // during plug/unplug. The CLR maps it to DirectoryNotFoundException, not COMException.
+    // Keep an endpoint already added above, skip its stale sessions and continue the snapshot.
+    // Do not suppress errors from opening a stream or fall back to another microphone.
+    internal static bool Unavailable(Exception error) => error is COMException or InvalidCastException
+        or InvalidComObjectException or UnauthorizedAccessException or NotSupportedException or ArgumentException
+        || error.HResult is unchecked((int)0x80070003) or unchecked((int)0x80070002);
 }
 
 [Flags]

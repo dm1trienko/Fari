@@ -122,6 +122,16 @@ public static class AudioTests
 
     private static void Applications()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            var removed = Marshal.GetExceptionForHR(unchecked((int)0x80070003), new IntPtr(-1))!;
+            var missing = Marshal.GetExceptionForHR(unchecked((int)0x80070002), new IntPtr(-1))!;
+            Check(removed is DirectoryNotFoundException && WindowsAudioCatalog.Unavailable(removed)
+                && WindowsAudioCatalog.Unavailable(missing), "session manager vanished during endpoint discovery");
+            Check(WindowsAudioPlatform.Describe(removed).Contains("Аудиоустройство"), "unplugged device message");
+            Check(!WindowsAudioCatalog.Unavailable(new IOException())
+                && !WindowsAudioCatalog.Unavailable(new OperationCanceledException()), "propagate scan errors and cancellation");
+        }
         var nodes = new Dictionary<int, AppNode>
         {
             [10] = new(10, 0, 100, @"C:\Calls\Call.exe", true),

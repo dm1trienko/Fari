@@ -97,7 +97,8 @@ public sealed class WindowsAudioPlatform : IAudioPlatform
     internal static string Describe(Exception error) => error.HResult switch
     {
         unchecked((int)0x80070005) => "Доступ к звуку запрещен. Проверь разрешения Windows для микрофона и классических приложений.",
-        unchecked((int)0x88890004) or unchecked((int)0x88890026) or unchecked((int)0x80070490) =>
+        unchecked((int)0x88890004) or unchecked((int)0x88890026) or unchecked((int)0x80070490)
+            or unchecked((int)0x80070003) or unchecked((int)0x80070002) =>
             "Аудиоустройство отключено или изменилось. Проверь подключение.",
         unchecked((int)0x8889000A) => "Устройство занято другим приложением в монопольном режиме.",
         unchecked((int)0x88890008) => "Аудиоустройство не принимает формат записи 48 кГц.",
