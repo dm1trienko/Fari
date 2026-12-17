@@ -182,7 +182,7 @@ def build(stage: Path, output: Path, native: bool, source: Path | None) -> None:
     for relative, checksum in (
         ("Windows/Packaging/TinyGiga-runtime.json", "78fe63a9520fcd70047f89b83b6429ce638f95ad9c7767d118e811e6e150b2a5"),
         ("scripts/giga-manifest.json", "215f3900fa000dee97b258691a9e725555693b918ab786a955e0b4745a6a93fa"),
-        ("Runtime/giga_worker.py", "671104862eae8610a94c17899631569b24659a6a44de08fec3fe842f4d2661a4"),
+        ("Runtime/giga_worker.py", "8b65650ac0d23c1e911627b8e3460651f50ede909ca72f935db5f82faf6f95c8"),
     ):
         data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(data).hexdigest() != checksum:

@@ -55,6 +55,15 @@ def open_stream(directory, language, context_ms, word_timestamps=False):
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    if sys.platform == "win32":
+        # SentencePiece's native file loader can lose Unicode Windows paths.
+        # Read through Python's wide-character filesystem API. Only the local
+        # model module receives this adapter, leaving the package unchanged.
+        class WindowsTokenizer(module.SentencePieceProcessor):
+            def LoadFromFile(self, filename):
+                return self.LoadFromSerializedProto(Path(filename).read_bytes())
+
+        module.SentencePieceProcessor = WindowsTokenizer
     # Earlier Metal releases calculate this encoder differently from the CPU.
     # The pinned 2.11 runtime was tested on both checkpoints; Intel stays on CPU.
     use_metal = (platform.machine() == "arm64" and torch.__version__.split("+")[0] == "2.11.0"
