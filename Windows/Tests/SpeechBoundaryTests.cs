@@ -24,8 +24,58 @@ internal static class SpeechBoundaryTests
         return text.ToString();
     }
 
+    private static void CheckPauses()
+    {
+        const int window = 160, pause = 32 * window;
+        // The first 200 ms lead-in straddles the 16 s history wrap. The
+        // shorter gap between the next two signals must not start a turn.
+        const int first = 16 * 16000 + 800, second = first + window + pause + 32000;
+        var input = new float[second + window + 32000];
+        for (int i = 0; i < input.Length; i++) input[i] = (i % 5 - 2) / 32768f;
+        foreach (int start in new[] { first - pause - window, first, first + pause, second })
+            input.AsSpan(start, window).Fill(.02f);
+        input[first - 1040] = .001f; // low energy click inside the quiet interval
+        foreach (int size in new[] { 1, 317, 8000, input.Length })
+        {
+            var boundary = new TinyBoundary("ru");
+            var cuts = new List<int>();
+            var lead = new float[3200];
+            for (int pos = 0; pos < input.Length; pos += size)
+            {
+                var packet = input.AsSpan(pos, Math.Min(size, input.Length - pos));
+                int count;
+                while ((count = boundary.FindTurn(packet)) >= 0)
+                {
+                    boundary.Remember(packet[..count]);
+                    int at = pos + Math.Min(size, input.Length - pos) - packet.Length + count;
+                    cuts.Add(at);
+                    Check(cuts.Count <= 2, "Repeated restart during silence.");
+                    boundary.Reset(lead);
+                    Check(lead.AsSpan().SequenceEqual(input.AsSpan(at - lead.Length, lead.Length)),
+                        "A restart lost the natural lead-in.");
+                    boundary.Remember(lead);
+                    packet = packet[count..];
+                }
+                boundary.Remember(packet);
+            }
+            Check(cuts.SequenceEqual([first, second]), $"Wrong pause boundaries for {size}-frame packets.");
+        }
+    }
+
     internal static void Run()
     {
+        CheckPauses();
+        var source = Guid.NewGuid();
+        var timeline = new SpeechTimeline(source, 15, TinySession.LeadSeconds);
+        timeline.Append(Words("One.", .4));
+        timeline.Append(Words("Два.", .08), 6.37);
+        timeline.Append(Words("Three.", .4), 14.66);
+        var segments = timeline.Finish();
+        Check(segments.Count == 3 && segments.All(p => p.SourceId == source) &&
+            Math.Abs(segments[0].Start - .2) < .001 && Math.Abs(segments[1].Start - 6.37) < .001 &&
+            Math.Abs(segments[1].End - 6.65) < .001 && Math.Abs(segments[2].Start - 14.86) < .001 &&
+            segments[2].End == 15, "Restarts must keep absolute timestamps and clamp decoder padding.");
+
         foreach (bool russian in new[] { true, false })
         {
             string from = russian ? "ru" : "en", to = russian ? "en" : "ru";
@@ -55,6 +105,18 @@ internal static class SpeechBoundaryTests
                   Math.Abs(recovered!.Value[0].GetProperty("start").GetDouble() - 1) < .001,
                 "Missing sentence or shifted time.");
             Check(gap.Commit(following, Unexpected) == null, "Duplicate sentence.");
+
+            var fresh = Make();
+            fresh.Changed(to);
+            fresh.Reset([]);
+            fresh.Remember(new float[64000]);
+            Check(fresh.Commit(following, Unexpected) == null, "Older segment leaked into the next turn.");
+            fresh.Reset([]);
+            fresh.Remember(new float[64000]);
+            fresh.Partial(candidate);
+            fresh.Changed(to);
+            Check(Text(fresh.Commit(following, (_, lang) => lang == from ? final : null)) == first,
+                "A new segment inherited an old language or commit boundary.");
 
             var prior = Make();
             prior.Commit(candidate, Unexpected);

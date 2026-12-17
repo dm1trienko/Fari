@@ -12,7 +12,7 @@ internal sealed class SpeechTimeline(Guid sourceId, double duration, double offs
     private double start, end;
     private bool punctuation;
 
-    public void Append(JsonElement words)
+    public void Append(JsonElement words, double origin = 0)
     {
         foreach (var word in words.EnumerateArray())
         {
@@ -21,8 +21,8 @@ internal sealed class SpeechTimeline(Guid sourceId, double duration, double offs
             double first = word.GetProperty("start").GetDouble(), last = word.GetProperty("end").GetDouble();
             if (!double.IsFinite(first) || !double.IsFinite(last) || last < first)
                 throw new InvalidDataException("Неверные временные границы речи.");
-            first = Math.Clamp(first - offset, 0, duration);
-            last = Math.Clamp(last - offset, first, duration);
+            first = Math.Min(origin + Math.Max(0, first - offset), duration);
+            last = Math.Clamp(origin + last - offset, first, duration);
             if (sentence.Length > 0)
             {
                 double elapsed = last - start;

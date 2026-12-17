@@ -83,6 +83,9 @@ jobs:
       - name: Require both Russian sentences after finalization and no words after silence
         if: "!cancelled() && steps.build_audio.outcome == 'success'"
         run: ./.build/win/release/quality/SpeechQuality.exe .build/win/resources --rhvoice .build/win/russian.wav .build/win/russian-16.wav
+      - name: Preserve all six Russian and English turns across pauses in files and dictation
+        if: "!cancelled() && steps.build_audio.outcome == 'success'"
+        run: ./.build/win/release/quality/SpeechQuality.exe .build/win/resources --turns .build/win/turns.wav
 
   media:
     name: FFmpeg for Windows (${{ matrix.arch }})
@@ -123,6 +126,9 @@ jobs:
           printf '%s\n' 'Мы планируем поездку на поезде. Билеты на поезд покупаем завтра.' | RHVoice-test -p Elena -o control.wav
           sox -D control.wav -r 48000 -b 16 -c 1 media-drop/russian.wav gain -3
           sox -D media-drop/russian.wav -r 16000 -b 16 -c 1 media-drop/russian-16.wav
+          sox -D media-drop/russian.wav paused-ru.wav pad 0 2
+          sox -D media-drop/fixture.wav paused-en.wav pad 0 2
+          sox -D paused-ru.wav paused-en.wav paused-ru.wav paused-en.wav paused-ru.wav paused-en.wav media-drop/turns.wav
           sox -D test-ru.wav first.wav pad 0 0.8
           sox -D first.wav test-second.wav -r 48000 -b 16 -c 1 media-drop/dialogue.wav gain -3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

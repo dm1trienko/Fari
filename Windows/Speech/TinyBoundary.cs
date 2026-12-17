@@ -6,7 +6,7 @@ namespace Fari;
 // On language switches a full re-decode can omit an entire sentence at
 // either end. Never promote a partial to final text. Recheck the missing audio
 // once in isolation and accept only a matching, independently final result.
-internal sealed class TinyBoundary(string language)
+internal sealed class TinyBoundary
 {
     private const int Rate = 16000, Capacity = 16 * Rate;
     private readonly float[] history = new float[Capacity];
@@ -18,6 +18,56 @@ internal sealed class TinyBoundary(string language)
     private Sentence? open;
     private Ending? ending;
     private string? previous;
+    private readonly string initialLanguage;
+    private string language;
+    private int windowFrames, quietWindows = -1;
+    private double energy;
+
+    internal TinyBoundary(string language) => this.language = initialLanguage = language;
+
+    // At 16 kHz, 32 quiet windows match tinyASR's 320 ms pause. Measure
+    // continuous 10 ms windows across packets. Ignore initial silence and
+    // wait for new sound before starting another decoder. Return its index.
+    internal int FindTurn(ReadOnlySpan<float> samples)
+    {
+        const int window = Rate / 100, pause = 32;
+        const double floor = 8d / 32768; // roughly -72 dBFS
+        for (int i = 0; i < samples.Length; i++)
+        {
+            double sample = samples[i];
+            if (quietWindows == pause && Math.Abs(sample) > floor) return i;
+            energy += sample * sample;
+            if (++windowFrames < window) continue;
+            if (energy > floor * floor * window) quietWindows = 0;
+            else if (quietWindows is >= 0 and < pause) quietWindows++;
+            energy = 0;
+            windowFrames = 0;
+        }
+        return -1;
+    }
+
+    internal void Reset(Span<float> lead)
+    {
+        CopyHistory(position - lead.Length, lead);
+        Clear();
+        windowFrames = 0;
+        quietWindows = -1;
+        energy = 0;
+        position = 0;
+        language = initialLanguage;
+        lastEnd = 0;
+        lastText = "";
+        open = null;
+        ending = null;
+        previous = null;
+    }
+
+    private void CopyHistory(long start, Span<float> destination)
+    {
+        int offset = (int)(start % Capacity), n = Math.Min(destination.Length, Capacity - offset);
+        history.AsSpan(offset, n).CopyTo(destination);
+        history.AsSpan(0, destination.Length - n).CopyTo(destination[n..]);
+    }
 
     internal void Remember(ReadOnlySpan<float> pcm)
     {
@@ -163,9 +213,7 @@ internal sealed class TinyBoundary(string language)
         long b = (long)Math.Round(end * Rate);
         if (a < Math.Max(0, position - Capacity) || b > position || b <= a) return null;
         var pcm = new float[b - a];
-        int offset = (int)(a % Capacity), n = Math.Min(pcm.Length, Capacity - offset);
-        history.AsSpan(offset, n).CopyTo(pcm);
-        history.AsSpan(0, pcm.Length - n).CopyTo(pcm.AsSpan(n));
+        CopyHistory(a, pcm);
         JsonElement? recognized;
         try { recognized = verify(pcm, expectedLanguage); }
         finally { Array.Clear(pcm); }

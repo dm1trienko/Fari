@@ -9,20 +9,22 @@ using System.Text.Json;
 if (args.Length < 2)
 {
     Console.Error.WriteLine("SpeechQuality <assets> <wav-directory> [--stress] [auto ru,en live ...]\n" +
-                            "SpeechQuality <assets> --rhvoice <russian-48.wav> [russian-16.wav]");
+                            "SpeechQuality <assets> --rhvoice <russian-48.wav> [russian-16.wav]\n" +
+                            "SpeechQuality <assets> --turns <turns-48.wav>");
     return 2;
 }
 
 Console.OutputEncoding = new UTF8Encoding(false);
 string assets = Path.GetFullPath(args[0]);
-if (args[1] == "--rhvoice")
+if (args[1] is "--rhvoice" or "--turns")
 {
     Console.WriteLine($"Speech quality process={RuntimeInformation.ProcessArchitecture} OS={RuntimeInformation.OSArchitecture}");
     if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FARI_ARCH") is { } target &&
         !string.Equals(target, RuntimeInformation.ProcessArchitecture.ToString(), StringComparison.OrdinalIgnoreCase))
         throw new InvalidOperationException($"Expected a {target} speech test process.");
-    if (args.Length is not (3 or 4)) return 2;
-    await TestShortEnding(assets, args[2..]);
+    if (args[1] == "--turns" && args.Length == 3) await TestTurns(assets, args[2]);
+    else if (args[1] == "--rhvoice" && args.Length is 3 or 4) await TestShortEnding(assets, args[2..]);
+    else return 2;
     return 0;
 }
 string folder = Path.GetFullPath(args[1]);
@@ -113,6 +115,42 @@ static async Task TestShortEnding(string assets, string[] paths)
     Array.Clear(pcm, 102720, pcm.Length - 102720); // 2.14 s, before the second sentence
     Live(first);
     Console.WriteLine("PASS bilingual RHVoice ending, file timestamps, repeated finish and trailing silence.");
+}
+
+// The same two turns repeat three times. A language switch used to erase
+// the second Russian turn. Check the original clock as well as the words.
+static async Task TestTurns(string assets, string path)
+{
+    using var speech = new SpeechService(assets, Path.Combine(assets, "unused-models")) { Language = "ru,en" };
+    var pcm = ReadFixture(path);
+    double pair = pcm.Length / (3d * 48000);
+    if (pair is < 13 or > 14) throw new InvalidDataException("Expected three padded Russian/English pairs.");
+    var phrases = await speech.RecognizeAsync(path, Guid.Empty);
+    string[] russian = ["планируем", "завтра"], english = ["meeting", "tickets"];
+    string[] expected = [.. russian, .. english, .. russian, .. english, .. russian, .. english];
+    string[] Markers(string text) => text.ToLowerInvariant().Split([' ', '.', ',', '?', '!'],
+        StringSplitOptions.RemoveEmptyEntries).Where(expected.Contains).ToArray();
+    for (int i = 0; i < 6; i++)
+    {
+        bool ru = i % 2 == 0;
+        double start = pair * (i / 2) + (ru ? 0 : 6.39);
+        double end = ru ? start + 4.39 : pair * (i / 2 + 1) - 2;
+        var turn = phrases.Where(p => p.Start >= start - .2 && p.Start < end).ToArray();
+        string text = string.Join(' ', turn.Select(p => p.Text));
+        if (!Markers(text).SequenceEqual(ru ? russian : english) || turn[0].Start > start + 1 ||
+            turn[^1].End < end - 1 || turn[^1].End > end + .3)
+            throw new InvalidDataException($"Missing or mistimed turn {i + 1} near {start:F2}s: {text}");
+    }
+    if (!Markers(string.Join(' ', phrases.Select(p => p.Text))).SequenceEqual(expected))
+        throw new InvalidDataException("Repeated turn outside the expected time range.");
+    using var stream = speech.OpenStream();
+    // Deliberately split both 48 kHz decimation groups and pause windows.
+    for (int i = 0; i < pcm.Length; i += 959)
+        stream.Push(pcm.AsSpan(i, Math.Min(pcm.Length - i, 959)));
+    string live = stream.Finish();
+    if (!Markers(live).SequenceEqual(expected) || live != stream.Finish())
+        throw new InvalidDataException($"Missing or repeated streaming turn: {live}");
+    Console.WriteLine("PASS six alternating Russian and English turns, original timestamps and streaming.");
 }
 
 // Only generated 48 kHz mono PCM16 clips are accepted.
