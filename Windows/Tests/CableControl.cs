@@ -24,9 +24,14 @@ public static partial class RecordingTests
             { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! })!;
         try
         {
+            // On a fresh image the panel can expose its menu well before
+            // its UI thread finishes opening the newly installed device.
+            // Retry only the read-only menu query, never the toggle.
+            var ready = Stopwatch.StartNew();
             panel.WaitForInputIdle(8000);
             await Task.Delay(900);
-            for (int attempt = 0; attempt < 50 && !panel.HasExited; attempt++)
+            const uint InitPopup = 0x117;
+            while (ready.Elapsed < TimeSpan.FromSeconds(45) && !panel.HasExited)
             {
                 panel.Refresh();
                 nint window = panel.MainWindowHandle;
@@ -34,13 +39,14 @@ public static partial class RecordingTests
                 if (menu != 0)
                 {
                     var options = GetSubMenu(menu, 0);
-                    if (options != 0)
+                    if (options != 0 && SendMessageTimeoutW(window, InitPopup, options, 0, 2, 4000, out _) != 0)
                     {
+                        Console.WriteLine($"VB-CABLE options ready after {ready.ElapsedMilliseconds} ms");
                         SetStreaming(panel, window, options);
                         return;
                     }
                 }
-                await Task.Delay(100);
+                await Task.Delay(250);
             }
             throw new InvalidOperationException("VB-CABLE options were not available.");
         }
@@ -58,17 +64,7 @@ public static partial class RecordingTests
     private static void SetStreaming(Process panel, nint window, nint options)
     {
         const uint ByPosition = 0x400, Checked = 8, Disabled = 3;
-        const uint InitPopup = 0x117, Command = 0x111;
-        void Select(uint message, nint item)
-        {
-            panel.Refresh();
-            Check(!panel.HasExited && panel.MainWindowHandle == window &&
-                  GetSubMenu(GetMenu(window), 0) == options, "cable panel changed");
-            if (SendMessageTimeoutW(window, message, item, 0, 2, 2500, out _) != 0) return;
-            Check(message == Command, "cable options timed out");
-            AcknowledgeLoopbackNotice(panel, window);
-        }
-        Select(InitPopup, options);
+        const uint Command = 0x111;
         for (int i = 0; i < GetMenuItemCount(options); i++)
         {
             var label = new StringBuilder(160);
@@ -77,20 +73,18 @@ public static partial class RecordingTests
                 StringComparison.OrdinalIgnoreCase)) continue;
             uint id = GetMenuItemID(options, i);
             Check(id is > 0 and <= 65535, "invalid streaming option");
-            bool Enabled()
+            uint state = GetMenuState(options, id, 0);
+            Check((state & Disabled) == 0, "loopback option not selectable");
+            Console.WriteLine($"VB-CABLE loopback at startup={(state & Checked) != 0}");
+            if ((state & Checked) == 0)
             {
-                uint state = GetMenuState(options, id, 0);
-                Check((state & Disabled) == 0, "loopback option not selectable");
-                return (state & Checked) != 0;
-            }
-            Console.WriteLine($"VB-CABLE loopback at startup={Enabled()}");
-            if (!Enabled())
-            {
-                Select(Command, (nint)id);
-                Select(InitPopup, options);
+                panel.Refresh();
+                Check(!panel.HasExited && panel.MainWindowHandle == window &&
+                      GetSubMenu(GetMenu(window), 0) == options, "cable panel changed");
                 // The driver applies this change on the next launch. Require
                 // the actual tone in both saved WAVs after the device restart.
-                Console.WriteLine($"VB-CABLE loopback before device restart={Enabled()}");
+                if (SendMessageTimeoutW(window, Command, (nint)id, 0, 2, 2500, out _) == 0)
+                    AcknowledgeLoopbackNotice(panel, window);
             }
             return;
         }
@@ -102,9 +96,13 @@ public static partial class RecordingTests
     // a system restart, license terms or an unrelated change.
     private static void AcknowledgeLoopbackNotice(Process panel, nint owner)
     {
-        nint popup = GetLastActivePopup(owner);
-        Check(popup != 0 && popup != owner && GetWindowThreadProcessId(popup, out uint pid) != 0 &&
-            pid == panel.Id, "no VB-CABLE notice");
+        nint popup = 0;
+        bool opened = SpinWait.SpinUntil(() =>
+        {
+            popup = GetLastActivePopup(owner);
+            return popup != 0 && popup != owner;
+        }, TimeSpan.FromSeconds(10));
+        Check(opened && GetWindowThreadProcessId(popup, out uint pid) != 0 && pid == panel.Id, "no VB-CABLE notice");
         var text = new StringBuilder(800);
         var lines = new List<string>();
         EnumChildWindows(popup, (child, _) =>
@@ -126,8 +124,8 @@ public static partial class RecordingTests
         const uint Close = 0x10;
         Check(SendMessageTimeoutW(popup, Close, 0, 0, 2, 2500, out _) != 0,
             "VB-CABLE notification did not close");
-        panel.WaitForInputIdle(3000);
-        Check(GetLastActivePopup(owner) != popup, "VB-CABLE notification is still open");
+        Check(SpinWait.SpinUntil(() => GetLastActivePopup(owner) != popup, TimeSpan.FromSeconds(5)),
+            "VB-CABLE notification is still open");
     }
 
     private delegate bool VisitChild(nint child, nint unused);
