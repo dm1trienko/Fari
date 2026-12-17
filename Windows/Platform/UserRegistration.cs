@@ -59,18 +59,20 @@ internal static class UserRegistration
     private const string RunName = "Fari";
 
     internal static IReadOnlyList<string> Apply(AutomationSettings previous, AutomationSettings current,
-        string? executable, IUserRegistry? registry) => Reconcile(previous, current, executable, registry, false);
+        string? executable, IUserRegistry? registry) => Reconcile(previous, current, executable, registry, null);
 
     // Updating or moving a portable installation must not resurrect a disabled
     // startup item, take over a foreign protocol, or create registrations.
-    internal static IReadOnlyList<string> Refresh(AutomationSettings settings, string? executable, IUserRegistry registry)
-        => Reconcile(settings, settings, executable, registry, true);
+    internal static IReadOnlyList<string> Refresh(AutomationSettings settings, string? executable,
+        IUserRegistry registry, Func<string, bool> isMissing)
+        => Reconcile(settings, settings, executable, registry, isMissing);
 
     private static IReadOnlyList<string> Reconcile(AutomationSettings previous, AutomationSettings current,
-        string? executable, IUserRegistry? registry, bool refresh)
+        string? executable, IUserRegistry? registry, Func<string, bool>? isMissing)
     {
         var errors = new List<string>();
-        void Update(bool protocol, bool enabled, bool before, Action rollback)
+        bool refresh = isMissing != null;
+        void Update(bool protocol, bool enabled, bool before, Action<bool> set)
         {
             if (refresh ? !enabled : before == enabled) return;
             try
@@ -79,17 +81,25 @@ internal static class UserRegistration
                     executable.Any(c => c == '"' || char.IsControl(c)) ||
                     !executable.EndsWith(@"\Fari.exe", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Для регистрации запусти Fari.exe в Windows.");
-                Change(registry, protocol, enabled, executable, refresh);
+                var existing = registry.Get(protocol ? Command : Run, protocol ? "" : RunName);
+                // Uninstall preserves settings. Reflect removed registrations in
+                // the switches so the next opt-in is an explicit user action.
+                if (refresh && existing == null)
+                {
+                    set(false);
+                    return;
+                }
+                Change(registry, protocol, enabled, executable, existing, isMissing);
             }
             catch (Exception ex) when (IsError(ex))
             {
-                if (!refresh) rollback();
+                if (!refresh) set(before);
                 errors.Add(ex is InvalidOperationException ? ex.Message : "Windows не разрешила изменить настройки запуска.");
             }
         }
 
-        Update(false, current.LaunchAtLogin, previous.LaunchAtLogin, () => current.LaunchAtLogin = previous.LaunchAtLogin);
-        Update(true, current.RegisterProtocol, previous.RegisterProtocol, () => current.RegisterProtocol = previous.RegisterProtocol);
+        Update(false, current.LaunchAtLogin, previous.LaunchAtLogin, value => current.LaunchAtLogin = value);
+        Update(true, current.RegisterProtocol, previous.RegisterProtocol, value => current.RegisterProtocol = value);
         return errors;
     }
 
@@ -97,26 +107,35 @@ internal static class UserRegistration
         InvalidOperationException or System.Security.SecurityException or ArgumentException;
     private static bool Equal(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-    private static void Change(IUserRegistry registry, bool protocol, bool enabled, string executable, bool refresh)
+    private static void Change(IUserRegistry registry, bool protocol, bool enabled, string executable,
+        string? existing, Func<string, bool>? isMissing)
     {
         string key = protocol ? Command : Run;
         string name = protocol ? "" : RunName;
         string receipt = protocol ? "Protocol" : "Login";
         string suffix = protocol ? " \"%1\"" : " --background";
         var desired = $"\"{executable}\"" + suffix;
-        var existing = registry.Get(key, name);
         var previous = registry.Get(Receipts, receipt);
-        bool ours = existing != null && Equal(existing, previous) &&
-            existing.EndsWith("\\Fari.exe\"" + suffix, StringComparison.OrdinalIgnoreCase);
+        bool ours = existing != null && Equal(existing, previous) && existing.StartsWith('"') &&
+            existing.EndsWith("\\Fari.exe\"" + suffix, StringComparison.OrdinalIgnoreCase) &&
+            !existing.AsSpan(1, existing.Length - suffix.Length - 2).Contains('"');
         bool same = Equal(existing, desired);
         bool present = existing != null || (protocol && registry.Exists(Scheme));
-        if (refresh)
+        if (isMissing != null)
         {
             if (same || previous == null) return;
-            if (!ours || (protocol && (registry.Get(Scheme, Marker) != "" || registry.Get(Scheme, "") != Description)))
+            bool ProtocolChanged() => protocol &&
+                (registry.Get(Scheme, Marker) != "" || registry.Get(Scheme, "") != Description);
+            if (!ours || ProtocolChanged())
                 throw new InvalidOperationException(protocol
                     ? "Обработчик fari:// изменен вне Fari. Проверь настройки ссылок."
                     : "Автозапуск изменен вне Fari. Проверь настройки запуска.");
+            // Both the portable and installed builds use this profile. A
+            // second live copy must never claim the other copy's entries.
+            string original = existing![1..^(suffix.Length + 1)];
+            if (!isMissing(original)) return;
+            if (!Equal(existing, registry.Get(key, name)) || !Equal(previous, registry.Get(Receipts, receipt)) ||
+                ProtocolChanged()) return;
         }
         else if (!same && !ours && present)
         {
@@ -144,7 +163,7 @@ internal static class UserRegistration
             if (enabled)
             {
                 Write(key, name, desired);
-                if (protocol && !refresh)
+                if (protocol && isMissing == null)
                 {
                     Write(Scheme, "", Description);
                     Write(Scheme, Marker, "");

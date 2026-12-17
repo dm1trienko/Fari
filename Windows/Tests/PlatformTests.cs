@@ -17,6 +17,8 @@ public static class PlatformTests
         Automation();
         DaylightSaving();
         Registration();
+        CoexistingCopies();
+        LocalPathProbe();
         await Insertion();
     }
 
@@ -217,12 +219,13 @@ public static class PlatformTests
         Check(reg.Get(UserRegistration.Run, "Fari") == $"\"{exe}\" --background"
             && reg.Get(UserRegistration.Command, "") == $"\"{exe}\" \"%1\"", "quoted Windows arguments");
         const string moved = @"D:\Перенос\Fari.exe";
-        Check(UserRegistration.Refresh(on, moved, reg).Count == 0 &&
+        Check(UserRegistration.Refresh(on, moved, reg, path => path == exe).Count == 0 &&
             reg.Get(UserRegistration.Run, "Fari") == $"\"{moved}\" --background" &&
             reg.Get(UserRegistration.Command, "") == $"\"{moved}\" \"%1\"", "move only owned paths");
         reg.Delete(UserRegistration.Run, "Fari");
         reg.Set(UserRegistration.Command, "", "foreign");
-        Check(UserRegistration.Refresh(on, exe, reg).Count == 2 &&
+        var afterRemoval = on.DeepCopy();
+        Check(UserRegistration.Refresh(afterRemoval, exe, reg, _ => true).Count == 1 && !afterRemoval.LaunchAtLogin &&
             reg.Get(UserRegistration.Run, "Fari") == null && reg.Get(UserRegistration.Command, "") == "foreign",
             "never restore registrations removed or replaced outside the app");
         var denied = new RegistryFixture { DenyName = "URL Protocol" };
@@ -235,7 +238,7 @@ public static class PlatformTests
             denied.Get(UserRegistration.Run, "Fari") == null, "startup receipt denial rolls back registration");
         var foreign = new RegistryFixture();
         foreign.Set(UserRegistration.Run, "Fari", $"\"{moved}\" --background");
-        Check(UserRegistration.Refresh(on, exe, foreign).Count == 0 &&
+        Check(UserRegistration.Refresh(on.DeepCopy(), exe, foreign, _ => true).Count == 0 &&
             foreign.Get(UserRegistration.Run, "Fari") == $"\"{moved}\" --background", "no receipt means no takeover");
         reg.Set(UserRegistration.Run, "Other", "untouched");
         reg.Set(UserRegistration.Command, "", "foreign");
@@ -244,6 +247,70 @@ public static class PlatformTests
             && reg.Get(UserRegistration.Command, "") == "foreign", "do not remove unrelated entries");
         Check(UserRegistration.Apply(off, on, exe, reg).Count == 1 && !on.RegisterProtocol, "no protocol takeover");
         Check(UserRegistration.Apply(off, on, @"C:\fake.exe", reg).Count == 1 && !on.LaunchAtLogin, "reject non-app executable");
+    }
+
+    private static void CoexistingCopies()
+    {
+        const string installed = @"C:\Users\Tester\AppData\Local\Programs\Fari\Fari.exe";
+        const string portable = @"D:\Временная копия\Fari.exe";
+        foreach (var (first, second) in new[] { (installed, portable), (portable, installed) })
+        {
+            var reg = new RegistryFixture();
+            var off = new AutomationSettings();
+            var on = off with { LaunchAtLogin = true, RegisterProtocol = true };
+            static string Login(string path) => $"\"{path}\" --background";
+            static string Protocol(string path) => $"\"{path}\" \"%1\"";
+            bool PointsTo(string path) => reg.Get(UserRegistration.Run, "Fari") == Login(path)
+                && reg.Get(UserRegistration.Command, "") == Protocol(path);
+            Check(UserRegistration.Apply(off, on, first, reg).Count == 0 && PointsTo(first), "first copy owns registrations");
+            Check(UserRegistration.Refresh(on, second, reg, _ => false).Count == 0 &&
+                UserRegistration.Apply(on, on.DeepCopy(), second, reg).Count == 0 && PointsTo(first),
+                "launching another copy or saving unrelated settings leaves both registrations intact");
+            Check(UserRegistration.Refresh(on, second, reg, _ => throw new UnauthorizedAccessException()).Count == 2 &&
+                PointsTo(first) && on.LaunchAtLogin && on.RegisterProtocol, "access denied does not mean moved");
+            Check(UserRegistration.Apply(on, off, second, reg).Count == 0 &&
+                UserRegistration.Apply(off, on, second, reg).Count == 0 && PointsTo(second),
+                "explicit off and on selects the current copy");
+            reg.Delete(UserRegistration.Run, "Fari");
+            reg.Delete(UserRegistration.Command, "");
+            reg.Delete(UserRegistration.Scheme, "");
+            reg.Delete(UserRegistration.Scheme, "URL Protocol");
+            var restored = on.DeepCopy();
+            Check(UserRegistration.Refresh(restored, first, reg, _ => true).Count == 0 &&
+                !restored.LaunchAtLogin && !restored.RegisterProtocol && reg.Get(UserRegistration.Run, "Fari") == null &&
+                !reg.Exists(UserRegistration.Scheme), "reinstall reflects removed entries instead of silently re-registering");
+            Check(UserRegistration.Apply(restored, on, first, reg).Count == 0 && PointsTo(first), "reinstall needs one explicit opt-in");
+            Check(UserRegistration.Refresh(on, second, reg, path =>
+            {
+                Check(path == first, "only inspect the prior executable");
+                reg.Set(UserRegistration.Run, "Fari", "changed externally");
+                return true;
+            }).Count == 0 && reg.Get(UserRegistration.Run, "Fari") == "changed externally" &&
+                reg.Get(UserRegistration.Command, "") == Protocol(second), "independent entries and recheck after path probe");
+        }
+    }
+
+    // Only the Windows runner needs the native path/drive probe. The files are
+    // inert fixtures in an isolated folder. No registry or launch is involved.
+    private static void LocalPathProbe()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("Fari-Registration-");
+        try
+        {
+            string file = Path.GetFullPath(Path.Combine(root.FullName, "Fari.exe"));
+            File.WriteAllText(file, "synthetic");
+            Check(!WindowsPlatform.MissingLocalExecutable(file), "do not replace an existing Windows copy");
+            File.Delete(file);
+            // A redirected temp folder is intentionally ineligible for automatic relocation.
+            if (new DriveInfo(root.Root.FullName).DriveType != DriveType.Fixed) return;
+            for (DirectoryInfo? dir = root; dir != null; dir = dir.Parent)
+                if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            Check(WindowsPlatform.MissingLocalExecutable(file) &&
+                WindowsPlatform.MissingLocalExecutable(Path.GetFullPath(Path.Combine(root.FullName, "missing", "Fari.exe"))),
+                "detect a removed file and a moved installation directory");
+        }
+        finally { root.Delete(true); }
     }
 
     private sealed class InsertionFixture : ITextTarget

@@ -46,9 +46,39 @@ public sealed class WindowsPlatform : IDisposable
         engine.Apply(settings, DateTimeOffset.Now);
         var problems = (keys?.Apply(settings) ?? ShortcutCatalog.Validate(settings.Hotkeys)).ToList();
         if (!configured && OperatingSystem.IsWindows() && (settings.LaunchAtLogin || settings.RegisterProtocol))
-            problems.AddRange(UserRegistration.Refresh(settings, Environment.ProcessPath, new UserRegistry()));
+        {
+            var before = (settings.LaunchAtLogin, settings.RegisterProtocol);
+            problems.AddRange(UserRegistration.Refresh(settings, Environment.ProcessPath, new UserRegistry(), MissingLocalExecutable));
+            if (before != (settings.LaunchAtLogin, settings.RegisterProtocol)) RulesChanged?.Invoke();
+        }
         configured = true;
         return problems;
+    }
+
+    // File.Exists also returns false for denied access and disconnected
+    // volumes. Only a definite absence on an accessible fixed drive permits
+    // automatic relocation. Do not follow junctions or probe network paths.
+    internal static bool MissingLocalExecutable(string path)
+    {
+        if (path.Length < 4 || !char.IsAsciiLetter(path[0]) || path[1] != ':' || path[2] != '\\' ||
+            path.AsSpan(3).ContainsAny(':', '/') || !string.Equals(Path.GetFullPath(path), path, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var drive = new DriveInfo(path[..3]);
+        if (drive.DriveType != DriveType.Fixed || !drive.IsReady) return false;
+        string current = path[..3];
+        foreach (var part in path[3..].Split('\\'))
+        {
+            current = Path.Combine(current, part);
+            try
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return drive.IsReady;
+            }
+        }
+        return false;
     }
 
     public void Tick(AudioDevices devices)

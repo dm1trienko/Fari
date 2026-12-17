@@ -50,6 +50,10 @@ LangString Platform ${LANG_ENGLISH} "Fari requires 64-bit Windows 10 version 160
 LangString Platform ${LANG_RUSSIAN} "Для Fari нужна 64-разрядная Windows 10 версии 1607 или новее."
 LangString NotOwned ${LANG_ENGLISH} "Fari could not verify the previous installation. Check $INSTDIR and try again. Your files have been kept."
 LangString NotOwned ${LANG_RUSSIAN} "Не удалось проверить прежнюю установку Fari. Проверь папку $INSTDIR и повтори попытку. Твои файлы сохранены."
+LangString Occupied ${LANG_ENGLISH} "The destination already contains files.$\r$\n$INSTDIR$\r$\n$\r$\nMove any files you want to keep to another folder before installing Fari."
+LangString Occupied ${LANG_RUSSIAN} "В папке уже есть файлы.$\r$\n$INSTDIR$\r$\n$\r$\nПеренеси их в другую папку и повтори установку. Fari их не перезапишет."
+LangString Conflict ${LANG_ENGLISH} "Could not update this file.$\r$\n$INSTDIR\$R9$\r$\n$\r$\nClose any programs using it. If you changed the file, move your copy elsewhere before trying again."
+LangString Conflict ${LANG_RUSSIAN} "Не удалось обновить файл.$\r$\n$INSTDIR\$R9$\r$\n$\r$\nЗакрой программы, которые его используют. Если файл изменен, перенеси свою копию в другую папку и повтори установку."
 LangString Failed ${LANG_ENGLISH} "Setup could not update the files. Close Fari and its command line tools. Check disk space and any conflicting files in $INSTDIR."
 LangString Failed ${LANG_RUSSIAN} "Не удалось обновить файлы. Закрой Fari и утилиты командной строки. Проверь свободное место и посторонние файлы в папке $INSTDIR."
 LangString NoSpace ${LANG_ENGLISH} "Setup needs at least ${FARI_NEED_MB} MB of free space. Clear some space and try again."
@@ -71,6 +75,7 @@ Var Entry
 Var Expected
 Var Relative
 Var Target
+Var CheckRoot
 Var Index
 Var Moved
 Var WalkFailed
@@ -163,7 +168,12 @@ FunctionEnd
 ; Each file must be a canonical child of the fixed installation directory.
 ; In particular, do not follow a junction in an existing resources directory.
 Function ${PREFIX}CheckPath
-  StrCpy $Target "$INSTDIR\$Relative"
+  StrCpy $CheckRoot "$INSTDIR"
+  ; Rollback cleanup only touches the staged copy. An inaccessible or
+  ; redirected installed path must not strand the rest of the payload.
+  StrCmp $Action "clean" 0 +2
+  StrCpy $CheckRoot "$Workspace\new"
+  StrCpy $Target "$CheckRoot\$Relative"
   System::Call 'kernel32::GetFullPathNameW(w "$Target", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r1'
   StrCmp $0 $Target 0 bad
   System::Call 'shlwapi::StrPBrkW(w "$Relative", w ":*?/") p.r1'
@@ -175,7 +185,7 @@ Function ${PREFIX}CheckPath
       IntOp $1 $1 & 0x400
       StrCmp $1 0 0 bad
     ${EndIf}
-    StrCmp $0 "$INSTDIR" good
+    StrCmp $0 "$CheckRoot" good
     ${GetParent} "$0" $0
     StrCmp $0 "" bad check
   bad:
@@ -259,7 +269,9 @@ Function ${PREFIX}Prepare
       Goto unsafe
       IfFileExists "$INSTDIR\*.*" 0 fresh
       System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR") i.r0'
-      StrCmp $0 0 unsafe
+      ${If} $0 == 0
+        !insertmacro StopWith 6 Occupied
+      ${EndIf}
       fresh:
     !endif
   ${EndIf}
@@ -307,6 +319,13 @@ Function ${PREFIX}Walk
     StrCmp $0 "$\t" 0 stop
     StrCmp $Relative "" stop
     IntOp $Index $Index + 1
+    ; Rollback must not re-check entries never moved. One of those paths
+    ; may be exactly why the transaction failed in the first place.
+    ${If} $Action == "restore"
+      IfFileExists "$Workspace\old\$Index" 0 next
+    ${ElseIf} $Action == "undo"
+      IntCmp $Index $Moved 0 0 eof
+    ${EndIf}
     Call ${PREFIX}CheckPath
     IfErrors stop
 
@@ -320,7 +339,6 @@ Function ${PREFIX}Walk
       Rename "$Target" "$Workspace\old\$Index"
       IfErrors stop
     ${ElseIf} $Action == "restore"
-      IfFileExists "$Workspace\old\$Index" 0 next
       ClearErrors
       Rename "$Workspace\old\$Index" "$Target"
       IfErrors stop
@@ -341,7 +359,6 @@ Function ${PREFIX}Walk
       IfErrors stop
       StrCpy $Moved $Index
     ${ElseIf} $Action == "undo"
-      IntCmp $Index $Moved 0 0 eof
       StrCpy $HashPath "$Target"
       Call HashFile
       StrCmp $Digest $Expected 0 stop
@@ -349,8 +366,7 @@ Function ${PREFIX}Walk
       Rename "$Target" "$Workspace\new\$Relative"
       IfErrors stop
     ${ElseIf} $Action == "clean"
-      Delete "$Workspace\new\$Relative"
-      StrCpy $Target "$Workspace\new\$Relative"
+      Delete "$Target"
       Goto trim
     !endif
     ${EndIf}
@@ -382,6 +398,13 @@ Function ${PREFIX}Retire
   StrCpy $HashPath "$INSTDIR\Uninstall.exe"
   Call ${PREFIX}HashFile
   StrCmp $Digest $OldUninstaller 0 done
+  ; Validate all existing installation paths before removing its metadata.
+  ; Walk checks again at the actual move to catch subsequent changes.
+  StrCpy $Action "preflight"
+  StrCpy $CurrentList "$INSTDIR\${MANIFEST}"
+  Call ${PREFIX}Walk
+  StrCmp $WalkFailed 0 0 done
+  StrCpy $WalkFailed 1
   StrCpy $CurrentList "$Workspace\before.sha256"
   ClearErrors
   Rename "$INSTDIR\${MANIFEST}" "$CurrentList"
@@ -505,6 +528,11 @@ Section "Fari"
   SetOutPath "$LOCALAPPDATA\Programs"
   IfErrors failed
 
+  ; New versions can add paths that do not appear in the old manifest.
+  StrCpy $Action "preflight"
+  StrCpy $CurrentList "$Workspace\after.sha256"
+  Call Walk
+  StrCmp $WalkFailed 0 0 failed
   Call Retire
   StrCmp $WalkFailed 0 0 failed
   StrCpy $Action "publish"
@@ -546,6 +574,7 @@ Section "Fari"
   uninstall_back:
     Rename "$INSTDIR\Uninstall.exe" "$Workspace\after.exe"
   failed:
+    StrCpy $R9 "$Relative"
     SetOutPath "$LOCALAPPDATA\Programs"
     IfFileExists "$Workspace\after.sha256" 0 restore
     StrCpy $Action "undo"
@@ -565,6 +594,10 @@ Section "Fari"
     RMDir "$Workspace\old"
     RMDir "$Workspace"
     RMDir "$INSTDIR"
+    ${If} $R9 != ""
+    ${AndIf} $R9 != "${MANIFEST}"
+      !insertmacro StopWith 7 Conflict
+    ${EndIf}
     !insertmacro StopWith 7 Failed
   partial:
     !insertmacro StopWith 8 RestoreFailed

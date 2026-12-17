@@ -12,6 +12,7 @@ import re
 import subprocess
 import tempfile
 import time
+import wave
 import zipfile
 
 from Bundle import VERSION, APP, RESOURCES, ROOT, sha256
@@ -69,7 +70,7 @@ def check_packages(location: Path, portable: Path):
                     "Installer contents differ: " + name)
 
 
-def check_cli(cli):
+def check_cli(cli, recording: Path):
     def call(*args, stdin=None):
         output = subprocess.run([str(cli), *args], input=stdin, check=True, stdout=subprocess.PIPE,
                                 text=True, encoding="utf-8", timeout=60)
@@ -88,13 +89,78 @@ def check_cli(cli):
     replies = [json.loads(row) for row in call("--mcp", "--no-history", stdin=feed).splitlines()]
     tools = {item["name"] for item in replies[-1]["result"]["tools"]}
     require({"list_models", "transcribe_file", "list_recordings"} <= tools, "MCP tools are missing")
-    print("CLI and MCP passed")
+    digest = sha256(recording)
+    with wave.open(str(recording), "rb") as wav:
+        duration = wav.getnframes() / wav.getframerate()
+    result = json.loads(call("transcribe", str(recording), "--model", "tiny", "--language", "en", "--no-history"))
+    require(result["model"] == "tiny" and len(result["text"].split()) >= 3 and result["phrases"],
+            "The shipped CLI did not recognize the synthetic fixture")
+    require(all(0 <= p["start"] <= p["end"] <= duration + 0.001 for p in result["phrases"]),
+            "A phrase is outside the input recording")
+    require(sha256(recording) == digest, "Transcription modified the input")
+    print("CLI, MCP, synthetic speech from a Unicode path and timestamps passed", flush=True)
+
+
+def directory_hashes(root: Path):
+    return {p.relative_to(root).as_posix(): sha256(p) for p in root.rglob("*") if p.is_file()}
+
+
+def check_rollback(setup: Path, location: Path, registration, sentinel: Path) -> None:
+    # Called only by runner_test after proving that we own this fresh install.
+    before = directory_hashes(location)
+    entry = registration()
+
+    def rejected(label):
+        error = subprocess.run([setup, "/S"], timeout=240, check=False).returncode
+        require(error == 7, f"{label}: expected a clean refusal or rollback (7), received {error}")
+        require(entry == registration() and sentinel.read_bytes() == b"synthetic",
+                f"{label}: changed the previous registration or user data")
+
+    # An open file near the end of the manifest denies FILE_SHARE_DELETE. The
+    # older files already moved by the installer must all be put back.
+    with (location / "tinyasr.dll").open("rb"):
+        rejected("Locked DLL")
+    require(directory_hashes(location) == before, "A locked-file rollback lost installed bytes")
+    print("PASS rollback after a sharing violation", flush=True)
+
+    # Leave an edited file in place, rejecting an in-place replacement.
+    readme = location / "README.md"
+    original = readme.read_bytes()
+    readme.write_bytes(b"locally edited documentation")
+    edited = directory_hashes(location)
+    rejected("Edited documentation")
+    require(directory_hashes(location) == edited, "Rollback overwrote the edited file or lost a previous file")
+    readme.write_bytes(original)
+    print("PASS rollback on a modified file with the old installation intact", flush=True)
+
+    # A junction needs no developer mode. Test the actual reparse point on
+    # NTFS with a private destination and never remove the target recursively.
+    docs = location / "docs"
+    saved = location / "docs.original"
+    with tempfile.TemporaryDirectory() as work:
+        external = Path(work)
+        (external / "keep.txt").write_bytes(b"outside")
+        docs.rename(saved)
+        try:
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(docs), str(external)],
+                           check=True, stdout=subprocess.DEVNULL, timeout=15)
+            require(docs.is_junction(), "Could not create the junction fixture")
+            rejected("Redirected directory")
+            require(docs.is_junction() and directory_hashes(external) == {"keep.txt": hashlib.sha256(b"outside").hexdigest()},
+                    "Setup modified a redirected destination")
+        finally:
+            if docs.is_junction():
+                docs.rmdir()
+            saved.rename(docs)
+    require(directory_hashes(location) == before, "Setup left an incomplete previous version")
+    print("PASS junction refusal and preserved installation manifest", flush=True)
 
 
 def runner_test(setup: Path, portable: Path) -> None:
     require(os.name == "nt" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
             "Use a fresh GitHub-hosted Windows runner only.")
+    import ctypes
     import winreg
     base = Path(os.environ["LOCALAPPDATA"])
     location = base / "Programs/Fari"
@@ -102,32 +168,92 @@ def runner_test(setup: Path, portable: Path) -> None:
     require(not location.exists() and not data.exists(), "Existing installation or user data found, stopping")
     key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Fari"
 
+    def shortcut(csidl):
+        target = ctypes.create_unicode_buffer(260)
+        require(ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, target) == 0,
+                "Could not resolve a shortcut folder")
+        return Path(target.value) / "Fari.lnk"
+
+    menu = shortcut(0x02)
+    desktop = shortcut(0x10)
+    require(not menu.exists() and not desktop.exists(), "Existing shortcuts found")
+
+    def registration():
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as entry:
+            return {k: winreg.QueryValueEx(entry, k)[0] for k in
+                    ("DisplayVersion", "InstallLocation", "FariManifest", "FariUninstaller", "UninstallString")}
+
     def run(*cmd):
         subprocess.run(cmd, check=True, timeout=240)
 
+    def uninstall():
+        # NSIS returns control to the caller before its temporary worker
+        # finishes. Wait for ARP deletion and mutex release, including when
+        # an unmanaged file keeps the original installation folder alive.
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        kernel.OpenMutexW.restype = ctypes.c_void_p
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        run(location / "Uninstall.exe", "/S")
+        until = time.monotonic() + 120
+        while time.monotonic() < until:
+            try:
+                winreg.OpenKey(winreg.HKEY_CURRENT_USER, key).Close()
+            except FileNotFoundError:
+                handle = kernel.OpenMutexW(0x00100000, False, r"Local\Fari.Desktop.Instance")
+                if handle:
+                    kernel.CloseHandle(handle)
+                elif ctypes.get_last_error() == 2:  # ERROR_FILE_NOT_FOUND
+                    return
+                else:
+                    raise ctypes.WinError(ctypes.get_last_error())
+            time.sleep(0.25)
+        raise RuntimeError("The uninstall worker did not finish")
+
     with tempfile.TemporaryDirectory() as work:
+        recording = Path(work) / "Проверка голоса #1.wav"
+        recording.write_bytes((ROOT / ".build/win/fixture.wav").read_bytes())
         with zipfile.ZipFile(portable) as package:
             package.extractall(work)
-        check_cli(Path(work) / "Fari/Fari.Cli.exe")
-    run(setup, "/S")
-    check_packages(location, portable)
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as entry:
-        require(winreg.QueryValueEx(entry, "DisplayVersion")[0] == VERSION, "Bad installed version")
-    check_cli(location / "Fari.Cli.exe")
+        check_cli(Path(work) / "Fari/Fari.Cli.exe", recording)
+        run(setup, "/S")
+        check_packages(location, portable)
+        require(registration()["DisplayVersion"] == VERSION, "Bad installed version")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as entry:
+            for link, value in ((menu, "FariMenuLink"), (desktop, "FariDesktopLink")):
+                require(link.is_file() and winreg.QueryValueEx(entry, value)[0].lower() == sha256(link),
+                        "Missing or unrecognized shortcut: " + value)
+        check_cli(location / "Fari.Cli.exe", recording)
     run(location / "Fari.exe", "--smoke-test")
     data.mkdir(exist_ok=True)
     sentinel = data / "retained.txt"
     sentinel.write_bytes(b"synthetic")
+    keep = location / "docs" / "personal.txt"
+    keep.write_bytes(b"unmanaged")
+    desktop.write_bytes(b"user-edited shortcut")
+    check_rollback(setup, location, registration, sentinel)
     run(setup, "/S")
     check_packages(location, portable)
     require(sentinel.read_bytes() == b"synthetic", "Upgrade removed user data")
-    run(location / "Uninstall.exe", "/S")
-    # NSIS removes its original uninstaller before the copied worker finishes
-    # retiring the other components. Await the entire isolated install directory.
-    until = time.monotonic() + 120
-    while location.exists() and time.monotonic() < until:
-        time.sleep(0.25)
+    require(keep.read_bytes() == b"unmanaged" and desktop.read_bytes() == b"user-edited shortcut",
+            "Upgrade changed an unmanaged file or a custom shortcut")
+    uninstall()
+    require(directory_hashes(location) == {"docs/personal.txt": hashlib.sha256(b"unmanaged").hexdigest()},
+            "Uninstall changed an unmanaged file or retained a managed file")
+    require(not menu.exists() and desktop.read_bytes() == b"user-edited shortcut",
+            "Uninstall did not distinguish original and changed shortcuts")
+    require(sentinel.read_bytes() == b"synthetic", "User data removed during partial cleanup")
+    require(subprocess.run([setup, "/S"], timeout=240, check=False).returncode == 6 and
+            keep.read_bytes() == b"unmanaged", "Fresh setup did not refuse a populated folder")
+    keep.unlink()
+    keep.parent.rmdir()
+    desktop.unlink()
+    run(setup, "/S")
+    check_packages(location, portable)
+    print("PASS shortcut ownership, preserved unrelated files and safe reinstall", flush=True)
+    uninstall()
     require(not location.exists(), "The isolated installation was not fully removed")
+    require(not desktop.exists() and not menu.exists(), "Original shortcuts survived uninstall")
     require(sentinel.read_bytes() == b"synthetic", "Uninstall removed user data")
     try:
         winreg.OpenKey(winreg.HKEY_CURRENT_USER, key).Close()
