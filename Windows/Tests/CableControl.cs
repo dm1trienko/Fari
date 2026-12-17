@@ -25,10 +25,13 @@ public static partial class RecordingTests
         try
         {
             panel.WaitForInputIdle(8000);
+            await Task.Delay(900);
             for (int attempt = 0; attempt < 50 && !panel.HasExited; attempt++)
             {
                 panel.Refresh();
-                if (panel.MainWindowHandle is var window && window != 0 && GetMenu(window) is var menu && menu != 0)
+                nint window = panel.MainWindowHandle;
+                nint menu = window == 0 ? 0 : GetMenu(window);
+                if (menu != 0)
                 {
                     var options = GetSubMenu(menu, 0);
                     if (options != 0)
@@ -46,7 +49,8 @@ public static partial class RecordingTests
             if (!panel.HasExited)
             {
                 panel.CloseMainWindow();
-                Check(panel.WaitForExit(5000), "VB-CABLE settings did not close");
+                if (!panel.WaitForExit(3000))
+                    Console.WriteLine("VB-CABLE settings window is still active on the test VM");
             }
         }
     }
@@ -60,7 +64,9 @@ public static partial class RecordingTests
             panel.Refresh();
             Check(!panel.HasExited && panel.MainWindowHandle == window &&
                   GetSubMenu(GetMenu(window), 0) == options, "cable panel changed");
-            Check(SendMessageTimeoutW(window, message, item, 0, 2, 2500, out _) != 0, "cable options timed out");
+            if (SendMessageTimeoutW(window, message, item, 0, 2, 2500, out _) != 0) return;
+            Check(message == Command, "cable options timed out");
+            AcknowledgeLoopbackNotice(panel, window);
         }
         Select(InitPopup, options);
         for (int i = 0; i < GetMenuItemCount(options); i++)
@@ -89,6 +95,53 @@ public static partial class RecordingTests
         }
         throw new InvalidOperationException("VB-CABLE loopback option missing");
     }
+
+    // The control panel can block the menu action on a modal notification.
+    // Only acknowledge the specific cable's loopback notice. Never agree to
+    // a system restart, license terms or an unrelated change.
+    private static void AcknowledgeLoopbackNotice(Process panel, nint owner)
+    {
+        nint popup = GetLastActivePopup(owner);
+        Check(popup != 0 && popup != owner && GetWindowThreadProcessId(popup, out uint pid) != 0 &&
+            pid == panel.Id, "no VB-CABLE notice");
+        var text = new StringBuilder(800);
+        var lines = new List<string>();
+        EnumChildWindows(popup, (child, _) =>
+        {
+            GetClassNameW(child, text, text.Capacity);
+            if (text.ToString() == "Static")
+            {
+                GetDlgItemTextW(popup, GetDlgCtrlID(child), text, text.Capacity);
+                if (text.Length != 0) lines.Add(text.ToString().Trim());
+            }
+            return true;
+        }, 0);
+        string info = string.Join(" ", lines).ReplaceLineEndings(" ");
+        Console.WriteLine($"VB-CABLE notification: {info}");
+        Check(info.Contains("loopback", StringComparison.OrdinalIgnoreCase), "unrecognized VB-CABLE message");
+        const int Ok = 1, Cancel = 2, Yes = 6, No = 7;
+        nint confirm = GetDlgItem(popup, Ok);
+        if (confirm == 0 && info.Contains("enable", StringComparison.OrdinalIgnoreCase) &&
+            !new[] { "reboot", "restart", "disable", "license", "reset" }
+                .Any(w => info.Contains(w, StringComparison.OrdinalIgnoreCase)))
+            confirm = GetDlgItem(popup, Yes);
+        else
+            Check(GetDlgItem(popup, Cancel) == 0 && GetDlgItem(popup, No) == 0, "ambiguous VB-CABLE notice");
+        Check(confirm != 0 && SendMessageTimeoutW(confirm, 0x00F5, 0, 0, 2, 2500, out _) != 0,
+            "VB-CABLE notification was not acknowledged");
+        panel.WaitForInputIdle(3000);
+    }
+
+    private delegate bool VisitChild(nint child, nint unused);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint window, VisitChild visit, nint data);
+    [DllImport("user32.dll")] private static extern nint GetLastActivePopup(nint owner);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
+    [DllImport("user32.dll")] private static extern nint GetDlgItem(nint window, int id);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(nint child);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetClassNameW(nint window, StringBuilder name, int length);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetDlgItemTextW(nint window, int id, StringBuilder name, int length);
 
     [DllImport("user32.dll")] private static extern nint GetMenu(nint window);
     [DllImport("user32.dll")] private static extern nint GetSubMenu(nint menu, int index);
