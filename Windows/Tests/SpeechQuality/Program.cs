@@ -8,12 +8,19 @@ using System.Text.Json;
 
 if (args.Length < 2)
 {
-    Console.Error.WriteLine("SpeechQuality <assets> <wav-directory> [--stress] [auto ru,en live ...]");
+    Console.Error.WriteLine("SpeechQuality <assets> <wav-directory> [--stress] [auto ru,en live ...]\n" +
+                            "SpeechQuality <assets> --rhvoice <russian-48.wav> [russian-16.wav]");
     return 2;
 }
 
 Console.OutputEncoding = new UTF8Encoding(false);
 string assets = Path.GetFullPath(args[0]);
+if (args[1] == "--rhvoice")
+{
+    if (args.Length is not (3 or 4)) return 2;
+    await TestShortEnding(assets, args[2..]);
+    return 0;
+}
 string folder = Path.GetFullPath(args[1]);
 using var sampleList = Assembly.GetExecutingAssembly().GetManifestResourceStream("samples.json")!;
 using var corpus = JsonDocument.Parse(sampleList);
@@ -73,7 +80,38 @@ static string CompareBeam(string source, string assets, string language, uint wi
     return string.Join(' ', timeline.Finish().Select(p => p.Text));
 }
 
-// Only the generated 48 kHz mono PCM16 clips in samples.json are accepted.
+// The RHVoice Elena control from the Windows workflow must survive in file
+// and streaming modes. Truncate in the silent gap to test false positives.
+static async Task TestShortEnding(string assets, string[] paths)
+{
+    const string first = "Мы планируем поездку на поезде.";
+    const string both = first + " Билеты на поезд покупаем завтра.";
+    using var speech = new SpeechService(assets, Path.Combine(assets, "unused-models")) { Language = "ru,en" };
+    var pcm = ReadFixture(paths[0]);
+    if (pcm.Length != 210720) throw new InvalidDataException("Expected 4.39 s RHVoice Elena fixture.");
+    foreach (string path in paths)
+    {
+        var phrases = await speech.RecognizeAsync(path, Guid.Empty);
+        string text = string.Join(' ', phrases.Select(p => p.Text));
+        if (text != both || phrases[0].Start > .2 || phrases[^1].End is < 3.8 or > 4.39)
+            throw new InvalidDataException($"Missing or repeated words, or incorrect timing in {path}: {text}");
+    }
+    void Live(string expected)
+    {
+        using var stream = speech.OpenStream();
+        for (int i = 0; i < pcm.Length; i += 960)
+            stream.Push(pcm.AsSpan(i, Math.Min(pcm.Length - i, 960)));
+        string text = stream.Finish();
+        if (text != expected || stream.Finish() != expected)
+            throw new InvalidDataException($"Wrong streaming ending: {text}");
+    }
+    Live(both);
+    Array.Clear(pcm, 102720, pcm.Length - 102720); // 2.14 s, before the second sentence
+    Live(first);
+    Console.WriteLine("PASS bilingual RHVoice ending, file timestamps, repeated finish and trailing silence.");
+}
+
+// Only generated 48 kHz mono PCM16 clips are accepted.
 static float[] ReadFixture(string path)
 {
     using var reader = new BinaryReader(File.OpenRead(path));

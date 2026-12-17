@@ -34,6 +34,7 @@ public static class SpeechTests
             TestManaged(work);
             TestLanguages(work);
             SpeechBoundaryTests.Run();
+            TestLostEnding();
             await TestDownload(work);
             string? configured = Environment.GetEnvironmentVariable("FARI_SPEECH_DIR");
             string root = Path.GetFullPath(configured ?? AppContext.BaseDirectory);
@@ -65,6 +66,69 @@ public static class SpeechTests
             if (!string.IsNullOrEmpty(cache)) await TestArchives(root, cache, work);
         }
         finally { Directory.Delete(work, recursive: true); }
+    }
+
+    private static void TestLostEnding()
+    {
+        static JsonElement Words(string sentence, double origin) => JsonSerializer.SerializeToElement(
+            sentence.Split(' ').Select((text, i) => new { text, start = origin + .4 * i, end = origin + .4 * (i + 1) }));
+        static JsonElement Events(params object[] items) => JsonSerializer.SerializeToElement(items);
+        static JsonElement? Unexpected(float[] _, string __) => throw new InvalidOperationException("Spurious EOF retry.");
+        foreach (bool russian in new[] { true, false })
+        {
+            string from = russian ? "ru" : "en", to = russian ? "en" : "ru";
+            string first = russian ? "Встреча уже закончилась." : "The meeting ended.";
+            string next = russian ? "Мы идем домой пешком." : "We walk home together.";
+            string start = russian ? "мы идем" : "we walk";
+            var anchor = Words(first, .2);
+            var tail = Words(start + (russian ? " дом" : " ho"), 1.8);
+            var change = new { type = "language", lang = to };
+            var commit = new { type = "commit", words = anchor };
+            var empty = new { type = "partial", open = Array.Empty<int>(), tail = Array.Empty<int>() };
+            var loss = Events(change, commit, empty);
+            var audio = Enumerable.Range(0, 60800).Select(x => x / 60800f).ToArray();
+            TinyBoundary Make(bool stable = true)
+            {
+                var b = new TinyBoundary(from);
+                b.Remember(audio);
+                if (stable) b.Partial(anchor, Words(start, 1.8));
+                b.Partial(anchor, tail);
+                return b;
+            }
+            var boundary = Make();
+            float[]? retry = null;
+            var recovered = boundary.ConfirmEnding(loss, (pcm, language) =>
+            {
+                Check(language == from && pcm.AsSpan().SequenceEqual(audio.AsSpan(25600)), "Wrong ending audio or language.");
+                retry = pcm;
+                return Words(next, .2);
+            });
+            Check(retry != null && retry.All(x => x == 0), "Ending audio retained.");
+            var builder = new StringBuilder();
+            if (recovered is { } final) SpeechTimeline.AppendText(builder, final);
+            Check(builder.ToString() == next && Math.Abs(recovered!.Value[0].GetProperty("start").GetDouble() - 1.8) < .001,
+                "Unfinished preview promoted or ending retimed.");
+            Check(boundary.ConfirmEnding(loss, Unexpected) == null, "Duplicate ending.");
+            Check(Make(false).ConfirmEnding(loss, Unexpected) == null, "Unstable ending.");
+            Check(Make().ConfirmEnding(Events(commit, empty), Unexpected) == null, "No actual language switch.");
+            Check(Make().ConfirmEnding(Events(change, new { type = "language", lang = from }, commit), Unexpected) == null,
+                "Transient switch.");
+            Check(Make().ConfirmEnding(Events(change, commit, new { type = "commit", words = Words(next, 1.8) }), Unexpected)
+                == null, "Complete result decoded again.");
+            Check(Make().ConfirmEnding(Events(change, new { type = "commit", words = Words(next, .2) }), Unexpected)
+                == null, "A final correction was undone.");
+            Check(Make().ConfirmEnding(Events(change, new { type = "commit", words = Words(first, .6) }), Unexpected)
+                == null, "Retimed commit extended.");
+            Check(Make().ConfirmEnding(Events(change, commit, new { type = "partial", open = anchor, tail }), Unexpected)
+                == null, "Pending revision extended.");
+            Check(Make().ConfirmEnding(loss, (_, _) => null) == null, "Failed verification promoted.");
+            Check(Make().ConfirmEnding(loss, (_, _) => Words(first, .2)) == null, "Mismatched final inserted.");
+            Check(Make().ConfirmEnding(loss, (_, _) => Words(next, .5)) == null, "Misaligned ending inserted.");
+            var stale = Make();
+            stale.Remember(new float[16000]);
+            Check(stale.ConfirmEnding(loss, Unexpected) == null, "Unbounded retry or stale preview.");
+        }
+        Console.WriteLine("PASS bilingual EOF switch, final-only recovery, bounded audio, revisions and duplicate suppression.");
     }
 
     private static void TestLanguages(string work)
