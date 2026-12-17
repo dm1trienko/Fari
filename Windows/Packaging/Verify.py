@@ -98,22 +98,29 @@ def check_cli(cli, recording: Path):
     require(call("--version").endswith(VERSION), "Wrong CLI version")
     models = json.loads(call("list-models"))["models"]
     require([m["id"] for m in models if m["installed"]] == ["tiny"], "Missing offline model")
+    digest = sha256(recording)
     requests = [
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                                                        "clientInfo": {"name": "setup-check", "version": VERSION}}},
         {"method": "notifications/initialized"},
         {"id": 2, "method": "tools/list", "params": {}},
+        {"id": 3, "method": "tools/call",
+         "params": {"name": "transcribe_file", "arguments": {"path": str(recording), "model": "tiny"}}},
     ]
     feed = "".join(json.dumps(dict(j, jsonrpc="2.0")) + "\n" for j in requests)
     replies = [json.loads(row) for row in call("--mcp", "--no-history", stdin=feed).splitlines()]
-    tools = {item["name"] for item in replies[-1]["result"]["tools"]}
+    results = {reply["id"]: reply["result"] for reply in replies}
+    tools = {item["name"] for item in results[2]["tools"]}
     require({"list_models", "transcribe_file", "list_recordings"} <= tools, "MCP tools are missing")
-    digest = sha256(recording)
+    mcp = results[3]["structuredContent"]
+    require(not results[3].get("isError") and mcp["model"] == "tiny" and len(mcp["text"].split()) >= 3,
+            "The shipped MCP server did not transcribe the fixture")
     with wave.open(str(recording), "rb") as wav:
         duration = wav.getnframes() / wav.getframerate()
-    result = json.loads(call("transcribe", str(recording), "--model", "tiny", "--language", "en", "--no-history"))
+    result = json.loads(call("transcribe", str(recording), "--model", "tiny", "--no-history"))
     require(result["model"] == "tiny" and len(result["text"].split()) >= 3 and result["phrases"],
             "The shipped CLI did not recognize the synthetic fixture")
+    require(result["text"] == mcp["text"], "The shipped CLI and MCP disagreed about the same input")
     require(all(0 <= p["start"] <= p["end"] <= duration + 0.001 for p in result["phrases"]),
             "A phrase is outside the input recording")
     require(sha256(recording) == digest, "Transcription modified the input")
@@ -126,14 +133,29 @@ def directory_hashes(root: Path):
 
 def check_rollback(setup: Path, location: Path, registration, sentinel: Path) -> None:
     # Called only by runner_test after proving that we own this fresh install.
+    import ctypes
     before = directory_hashes(location)
     entry = registration()
 
-    def rejected(label):
+    def rejected(label, expected=7):
         error = subprocess.run([setup, "/S"], timeout=240, check=False).returncode
-        require(error == 7, f"{label}: expected a clean refusal or rollback (7), received {error}")
+        require(error == expected, f"{label}: expected {expected}, received {error}")
         require(entry == registration() and sentinel.read_bytes() == b"synthetic",
                 f"{label}: changed the previous registration or user data")
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    mutex = kernel.CreateMutexW(None, False, r"Local\Fari.Desktop.Instance")
+    require(mutex, "Could not create the instance mutex")
+    try:
+        require(ctypes.get_last_error() != 183, "Another application instance is still running")
+        rejected("Existing instance", 5)
+    finally:
+        kernel.CloseHandle(mutex)
+    require(directory_hashes(location) == before, "Setup touched files while the app was active")
+    print("PASS installer refusal while the application mutex is held", flush=True)
 
     # An open file near the end of the manifest denies FILE_SHARE_DELETE. The
     # older files already moved by the installer must all be put back.
@@ -230,11 +252,17 @@ def runner_test(setup: Path, portable: Path) -> None:
         raise RuntimeError("The uninstall worker did not finish")
 
     with tempfile.TemporaryDirectory() as work:
-        recording = Path(work) / "Проверка голоса #1.wav"
+        folder = Path(work) / "Проверка (x64)"
+        folder.mkdir()
+        recording = folder / "Проверка голоса #1.wav"
         recording.write_bytes((ROOT / ".build/win/fixture.wav").read_bytes())
         with zipfile.ZipFile(portable) as package:
-            package.extractall(work)
-        check_cli(Path(work) / "Fari/Fari.Cli.exe", recording)
+            package.extractall(folder)
+        check_cli(folder / "Fari/Fari.Cli.exe", recording)
+        run(folder / "Fari/Fari.exe", "--smoke-test")
+        require(not location.exists() and not desktop.exists() and not menu.exists(),
+                "Portable startup unexpectedly installed the application")
+        print("PASS portable startup from a Unicode folder", flush=True)
         run(setup, "/S")
         check_packages(location, portable)
         require(registration()["DisplayVersion"] == VERSION, "Bad installed version")
