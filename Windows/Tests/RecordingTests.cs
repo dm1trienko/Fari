@@ -28,6 +28,7 @@ public static partial class RecordingTests
     public static async Task Run()
     {
         ClockAndBuffer();
+        FullPreRoll();
         BufferJournal();
         Dsp();
         string root = Directory.CreateTempSubdirectory("Fari.Recording.").FullName;
@@ -46,6 +47,58 @@ public static partial class RecordingTests
             await ConcurrentInputs(Path.Combine(root, "parallel"));
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void FullPreRoll()
+    {
+        // Move eight minutes through both channels at 10 ms granularity. A
+        // large, unaligned OS clock catches 32-bit and half-page boundaries.
+        const int block = Rate / 100;
+        const long start = 10L * 24 * 3600 * Rate + 179;
+        long end = start + 480L * Rate + 37;
+        var buffer = new RecordingHistory(300, start);
+        Guid mic = Guid.NewGuid(), app = Guid.NewGuid();
+        var data = new short[block];
+        static short Value(long i) => (short)(1 + i % 30_000);
+        for (long at = start; at < end; at += block)
+        {
+            long i = (at - start) / block;
+            int n = (int)Math.Min(end - at, block);
+            Array.Fill(data, Value(i));
+            buffer.Insert(mic, data.AsSpan(0, n), at);
+            Array.Fill(data, (short)-Value(i));
+            buffer.Insert(app, data.AsSpan(0, n), at);
+        }
+        void Verify(Guid id, int sign, int seconds)
+        {
+            long cursor = end - seconds * Rate;
+            Check(buffer.Origin(end, [id]) == cursor, "pre-roll retained wrong origin");
+            buffer.Replay(id, (samples, at) =>
+            {
+                Check(at == cursor, "gap or overlap at a RAM page boundary");
+                while (!samples.IsEmpty)
+                {
+                    long elapsed = cursor - start;
+                    int n = Math.Min(block - (int)(elapsed % block), samples.Length);
+                    Check(!samples[..n].ContainsAnyExcept((short)(sign * Value(elapsed / block))),
+                        "wrong source or expired samples in pre-roll");
+                    cursor += n;
+                    samples = samples[n..];
+                }
+            });
+            Check(cursor == end, "pre-roll lost the last packet");
+        }
+        Verify(mic, 1, 300);
+        Verify(app, -1, 300);
+        buffer.Configure(120, [mic, app], end);
+        Verify(mic, 1, 120);
+        buffer.Configure(30, [app], end);
+        Verify(app, -1, 30);
+        buffer.Configure(300, [mic, app], end);
+        Check(buffer.Origin(end, [mic]) == end, "removed source reappeared after increasing the window");
+        Verify(app, -1, 30);
+        buffer.Clear();
+        Console.WriteLine("PASS 480 synthetic seconds, two channels, sample-exact 300/120/30 s pre-roll and removal");
     }
 
     private static void BufferJournal()
