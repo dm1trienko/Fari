@@ -171,15 +171,16 @@ internal sealed partial class HistoryPage
         var holder = new Border { Child=find, HorizontalAlignment=HorizontalAlignment.Left, Width=302 };
         tools.Put(holder);
         tools.SizeChanged+=(_,_)=>holder.Width=Math.Clamp(tools.Bounds.Width-216,120,350);
-        var clip=ActionButton("Фрагмент","transcript.clip",()=>host.Guard(()=>ExportDialog(s,true)),quiet:true);
+        var clip=ActionButton("Фрагмент","transcript.clip",()=>host.Guard(()=>ExportDialog(s,true,preferText:true)),quiet:true);
         clip.Content=Row(6,Ui.Drawing("cut",size:15),Txt("Фрагмент",13,Palette.Secondary));
         tools.Put(clip,1);
         var recognize=IconButton(Symbol.Text,"Выбрать дорожки и расшифровать","recognize.open",()=>{});
         recognize.IsEnabled=host.Job(s.Id)==null;
         recognize.Click+=(_,_)=>RecognitionMenu(recognize,s);
         tools.Put(recognize,2);
-        tools.Put(Ui.Glyph("transcript.copy","Копировать расшифровку","copy",
-            ()=>host.Guard(async ()=>{ await Ui.CopyAsync(this,s.Transcript);host.Alert("Текст скопирован."); }),size:15),3);
+        var copy=Ui.Glyph("transcript.copy","Копировать для ИИ","copy",()=>host.Guard(()=>CopyTranscript(s)),size:15);
+        copy.IsEnabled=RecordingTranscript.HasText(s);
+        tools.Put(copy,3);
         tools.Margin=new Thickness(0,0,0,10);
         grid.Put(tools,0,1);
         var content=new Border();

@@ -264,6 +264,7 @@ public static class LibraryTests
         var scratch = Directory.CreateTempSubdirectory("fari-library-tests-").FullName;
         try
         {
+            await RecordingTranscriptTests.Run(scratch);
             SwiftCompatibility(Path.Combine(scratch, "Swift"));
             Recovery(Path.Combine(scratch, "Crash"));
             DelayedWaves(Path.Combine(scratch, "Delayed"));

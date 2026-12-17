@@ -245,7 +245,11 @@ internal sealed partial class HistoryPage
             p.Children.Add(Rule());
             Option("item.link","Копировать ссылку на момент",()=>CopyLink(s,selected==s.Id ? Position : 0));
             Option("item.export","Экспортировать звук…",()=>ExportDialog(s,false));
-            if (s.Phrases.Count>0) Option("item.text","Сохранить расшифровку…",()=>ExportTranscript(s,FileExportFormat.Txt));
+            if (RecordingTranscript.HasText(s))
+            {
+                Option("item.copy","Копировать для ИИ",()=>CopyTranscript(s));
+                Option("item.text","Сохранить TXT для ИИ…",()=>ExportTranscript(s,FileExportFormat.Txt));
+            }
             Option("item.reveal","Показать в Проводнике",()=>
             { host.Reveal(host.Library.DirectoryFor(s.Id)); return Task.CompletedTask; });
             p.Children.Add(Rule());
