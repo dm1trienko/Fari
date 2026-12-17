@@ -41,6 +41,7 @@ public static partial class RecordingTests
         public bool ProcessLoopback = true;
         public int Enumerations;
         public Func<AudioDevices, AudioDevices>? Catalog;
+        public Action<Input>? BeforeReady;
         public Task<AudioDevices> DevicesAsync(CancellationToken ct = default)
         {
             Enumerations++;
@@ -61,6 +62,7 @@ public static partial class RecordingTests
             if (Inputs.TryGetValue(source.Id, out var old)) Check(old.Closed, "old stream released before replacement");
             var input = new Input(source, receive, failed);
             Inputs[source.Id] = input;
+            BeforeReady?.Invoke(input);
             return Task.FromResult<IAsyncDisposable>(input);
         }
 
@@ -362,6 +364,189 @@ public static partial class RecordingTests
             Directory.EnumerateFiles(root, "*.wav", SearchOption.AllDirectories).Count() == 4 &&
             Samples(store, result, mic.Id)[0] == 8192 && Samples(store, result, mic.Id)[Rate] == 16384 &&
             Samples(store, result, app.Id)[0] == -8192, "one session after retry, both histories intact");
+    }
+
+    private static async Task SlowConnections(string root)
+    {
+        var hardware = new Hardware();
+        var clock = new Clock();
+        using var store = new RecordingLibrary(root);
+        await using var engine = new RecordingEngine(hardware, store, () => clock.Time, false);
+        var mic = RecorderSource.Mic("usb", "USB");
+        var app = RecorderSource.App("call", "Call");
+        var profile = new RecorderProfile { Sources = [mic, app], Mode = RecorderMode.Conversation };
+
+        hardware.Catalog = devices => { clock.Advance(3 * Rate + 480); return devices; };
+        await engine.StartAsync(profile);
+        var original = hardware.Inputs[mic.Id];
+        clock.Advance(3 * Rate - 480);
+        await engine.TickAsync();
+        Check(!engine.Status.Levels.Single(level => level.Id == mic.Id).Fault,
+            "discovery time does not consume the microphone watchdog");
+        original.Send(clock.Time, .25f);
+        hardware.Inputs[app.Id].Send(clock.Time, .5f);
+        clock.Advance(960);
+        await engine.TickAsync();
+        original.Fail("USB detached");
+        await engine.TickAsync();
+        hardware.Catalog = null;
+        hardware.BeforeReady = _ => clock.Advance(3 * Rate + 960);
+        await engine.RetryAsync(mic.Id);
+        var replacement = hardware.Inputs[mic.Id];
+        Check(original.Closed && replacement != original && !engine.Status.Levels.Single(l => l.Id == mic.Id).Fault,
+            "slow device activation on retry gets its own watchdog");
+        replacement.Send(clock.Time, -.25f);
+        hardware.Inputs[app.Id].Send(clock.Time, -.5f);
+        clock.Advance(960);
+        var saved = (await engine.StopAsync())!;
+        var voice = Samples(store, saved, mic.Id);
+        var remote = Samples(store, saved, app.Id);
+        Check(voice[6 * Rate] == 8192 && voice[^1] == -8192 && remote[6 * Rate] == 16384 &&
+              remote[^1] == -16384 && voice.Count(s => s != 0) == 1920,
+            "late first microphone packets survive both openings on the original timeline");
+
+        hardware.BeforeReady = input => input.Send(clock.Time, .25f);
+        await using var live = new RecordingInput(() => Stamp(clock.Time), mic, Stamp(clock.Time));
+        await live.OpenAsync(hardware, CancellationToken.None);
+        clock.Advance(3 * Rate);
+        long mark = Stamp(clock.Time);
+        Check(live.ReadMeter().Peak == .25f, "a packet delivered during opening is retained");
+        hardware.Inputs[mic.Id].Send(clock.Time, .5f);
+        Check(!live.FailIfStalled(mark) && live.Failure == null, "packet after meter snapshot beats timeout");
+        clock.Advance(3 * Rate);
+        Check(live.FailIfStalled(Stamp(clock.Time)), "a truly stalled microphone still fails");
+    }
+
+    private static async Task BufferedOutages(string root)
+    {
+        var hardware = new Hardware();
+        var clock = new Clock();
+        using var store = new RecordingLibrary(root);
+        await using var engine = new RecordingEngine(hardware, store, () => clock.Time, false);
+        var mic = RecorderSource.Mic("usb", "USB") with { OutputUids = ["speakers"] };
+        var app = RecorderSource.App("call", "Call");
+        var profile = new RecorderProfile { Sources = [mic, app], Mode = RecorderMode.Conversation, BufferSeconds = 2 };
+
+        void Audio(int packets, bool voice)
+        {
+            for (int i = 0; i < packets; i++)
+            {
+                if (voice) hardware.Inputs[mic.Id].Send(clock.Time, .25f);
+                hardware.Inputs[app.Id].Send(clock.Time, .5f);
+                clock.Advance(960);
+            }
+        }
+
+        await engine.ArmAsync(profile);
+        Audio(25, true);
+        hardware.Inputs[mic.Id].Fail("discarded fault");
+        await engine.TickAsync();
+        Check(await engine.StopAsync() == null && !Directory.Exists(root),
+            "discarding the journal writes neither metadata nor audio");
+
+        await engine.ArmAsync(profile);
+        Audio(25, true);
+        hardware.Inputs[mic.Id].Fail("USB detached");
+        hardware.Outputs["speakers"].Fail("output detached");
+        await engine.TickAsync();
+        Audio(50, false);
+        await engine.RetryAsync(mic.Id);
+        Audio(25, true);
+        Check(!Directory.Exists(root), "transient failures stay in memory until the clip is saved");
+        var clip = (await engine.SaveBufferAsync())!;
+        var voice = Samples(store, clip, mic.Id);
+        Check(!clip.Interrupted && engine.Status.Warning?.Contains("журнал") == true &&
+              voice.Count(s => s != 0) == Rate && Samples(store, clip, app.Id).All(s => s == 16384) &&
+              clip.Events.Any(e => e.SourceId == mic.Id && e.Time == .5 && e.Message.Contains("USB detached")) &&
+              clip.Events.Any(e => e.SourceId == mic.Id && e.Time == 1.5 && e.Message.Contains("снова")) &&
+              clip.Events.Any(e => e.SourceId == null && e.Time == .5 && e.Message.Contains("output detached")) &&
+              clip.Events.Any(e => e.SourceId == null && e.Time == 1.5 && e.Message.Contains("восстановлено")) &&
+              !clip.Events.Any(e => e.Message.Contains("discarded")), "retro clip retains both faults and recoveries");
+
+        foreach (bool expired in new[] { false, true })
+        {
+            await engine.ArmAsync(profile);
+            Audio(25, true);
+            hardware.Inputs[mic.Id].Fail("before window");
+            await engine.TickAsync();
+            Audio(50, false);
+            await engine.RetryAsync(mic.Id);
+            Audio(expired ? 125 : 75, true);
+            await engine.StartAsync(profile);
+            var promoted = (await engine.StopAsync())!;
+            var events = promoted.Events.Where(e => e.SourceId == mic.Id).ToArray();
+            Check(promoted.Duration == 2 && (expired
+                ? events.Length == 0 && engine.Status.Warning == null
+                : events.Length == 2 && events[0].Time == 0 && events[0].Message.Contains("before window") &&
+                  events[1].Time == .5 && engine.Status.Warning != null),
+                "promoting a buffer retains only faults overlapping the actual saved window");
+        }
+
+        await engine.ArmAsync(profile);
+        hardware.Inputs[mic.Id].Fail("muted fault");
+        await engine.TickAsync();
+        mic.Muted = true;
+        await engine.ApplyAsync(profile);
+        Audio(25, false);
+        mic.Muted = false;
+        await engine.ApplyAsync(profile);
+        Audio(125, true);
+        var clean = (await engine.SaveBufferAsync())!;
+        Check(engine.Status.Warning == null && !clean.Events.Any(e => e.SourceId == mic.Id),
+            "mute and re-enable do not keep an old fault alive past the buffer window");
+    }
+
+    private static async Task ChangedDefault(string root)
+    {
+        var hardware = new Hardware();
+        var clock = new Clock();
+        using var store = new RecordingLibrary(root);
+        await using var engine = new RecordingEngine(hardware, store, () => clock.Time, false);
+        var system = RecorderSource.Mic() with { OutputUids = ["speakers"] };
+        var usb = RecorderSource.Mic("usb", "USB");
+        var app = RecorderSource.App("call", "Call") with { OutputUids = ["cable"] };
+        var profile = new RecorderProfile { Sources = [system, usb, app], Mode = RecorderMode.Conversation };
+        static AudioDevices Shared(AudioDevices d) => d with { Inputs = [new("usb", "USB", IsDefault: true)] };
+        hardware.Catalog = Shared;
+        await RejectAsync<InvalidOperationException>(() => engine.StartAsync(profile), "duplicate default on start");
+        Check(hardware.Attempts.Count == 0, "duplicate microphones rejected before opening");
+        hardware.Catalog = null;
+        await engine.StartAsync(profile);
+        var original = hardware.Inputs[system.Id];
+        var selected = hardware.Inputs[usb.Id];
+        var cable = hardware.Outputs["cable"];
+        original.Fail("Default changed");
+        hardware.Inputs[app.Id].Fail("Call closed");
+        cable.Fail("Cable removed");
+        hardware.Catalog = Shared;
+        await engine.TickAsync();
+        await engine.RetryAsync(app.Id);
+        var call = hardware.Inputs[app.Id];
+        Check(original.Closed && hardware.Outputs["speakers"].Closed && !selected.Closed &&
+              !call.Closed && hardware.Outputs["cable"] != cable && cable.Closed &&
+              engine.Status.Levels.Single(level => level.Id == system.Id).Fault,
+            "failed default is held offline while the app and independent output recover");
+        for (int i = 0; i < 150; i++)
+        {
+            selected.Send(clock.Time, .25f);
+            call.Send(clock.Time, .5f);
+            clock.Advance(960);
+            if (i % 5 == 4) await engine.TickAsync();
+        }
+        Check(hardware.Attempts.Count(a => a == "Microphone") == 1 &&
+              hardware.Outputs["cable"].Blocks.Any(block => block.All(x => x == .5f)),
+            "automatic retries never duplicate the selected endpoint or silence the other output");
+        hardware.Catalog = null;
+        await engine.RetryAsync(system.Id);
+        Check(!hardware.Inputs[system.Id].Closed && hardware.Inputs[system.Id] != original &&
+              !hardware.Outputs["speakers"].Closed && !selected.Closed, "distinct default mic resumes");
+        hardware.Inputs[system.Id].Send(clock.Time, -.25f);
+        clock.Advance(960);
+        var saved = (await engine.StopAsync())!;
+        Check(Samples(store, saved, app.Id).Count(s => s == 16384) == 3 * Rate &&
+              Samples(store, saved, usb.Id).Count(s => s == 8192) == 3 * Rate &&
+              Samples(store, saved, system.Id).Count(s => s != 0) == 960,
+            "one clean application and USB recording, default voice resumes only once distinct");
     }
 
     private static async Task Routes(string root)

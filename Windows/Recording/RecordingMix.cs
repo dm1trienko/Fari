@@ -34,6 +34,10 @@ internal sealed class RecordingInput(Func<long> now, RecorderSource source, long
         try
         {
             stream = await platform.StartInputAsync(Source.DeepCopy(), Receive, Fail, ct).ConfigureAwait(false);
+            // Device discovery and activation can take longer than the stall
+            // timeout. Start the watchdog when this stream is ready, without
+            // discarding packets delivered before the await completed.
+            lock (gate) Started = now();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) when (ex is UnauthorizedAccessException || ex.HResult == unchecked((int)0x80070005))
@@ -48,9 +52,27 @@ internal sealed class RecordingInput(Func<long> now, RecorderSource source, long
         lock (gate)
         {
             if (closed || failure != null) return;
-            FailedAt = now();
-            failure = string.IsNullOrWhiteSpace(message) ? "Источник отключился." : message;
-            ResetMonitor();
+            FailLocked(message);
+        }
+    }
+
+    private void FailLocked(string message)
+    {
+        FailedAt = now();
+        failure = string.IsNullOrWhiteSpace(message) ? "Источник отключился." : message;
+        ResetMonitor();
+    }
+
+    internal bool FailIfStalled(long mark)
+    {
+        lock (gate)
+        {
+            // The first packet can arrive between a UI meter snapshot and
+            // this decision. Never disable a stream based on stale data.
+            if (closed || paused || failure != null || mark - Math.Max(Started, lastPacket ?? Started) < 3L * Rate)
+                return false;
+            FailLocked("Нет данных с микрофона.");
+            return true;
         }
     }
 

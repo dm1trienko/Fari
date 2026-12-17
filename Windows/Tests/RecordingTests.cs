@@ -28,6 +28,7 @@ public static partial class RecordingTests
     public static async Task Run()
     {
         ClockAndBuffer();
+        BufferJournal();
         Dsp();
         string root = Directory.CreateTempSubdirectory("Fari.Recording.").FullName;
         try
@@ -37,11 +38,40 @@ public static partial class RecordingTests
             await MemoryOnly(Path.Combine(root, "history"));
             await Faults(Path.Combine(root, "failures"));
             await ConversationAdmission(Path.Combine(root, "conversation"));
+            await SlowConnections(Path.Combine(root, "slow-connections"));
+            await BufferedOutages(Path.Combine(root, "buffer-outages"));
+            await ChangedDefault(Path.Combine(root, "changed-default"));
             await Routes(Path.Combine(root, "routes"));
             await VirtualMic(Path.Combine(root, "virtual-mic"));
             await ConcurrentInputs(Path.Combine(root, "parallel"));
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static void BufferJournal()
+    {
+        var buffer = new RecordingHistory(1, 0);
+        Guid mic = Guid.NewGuid(), other = Guid.NewGuid();
+        List<RecordingNotice> notes = [];
+        buffer.Note(new(0, mic, "resolved", RecordingNoticeKind.Fault));
+        buffer.Note(new(Rate, mic, "fixed", RecordingNoticeKind.Recovery));
+        buffer.Note(new(Rate, other, "removed", RecordingNoticeKind.Fault));
+        buffer.Note(new(Rate, null, "removed output", RecordingNoticeKind.Fault, "cable"));
+        buffer.Configure(1, [mic], 2 * Rate);
+        buffer.ReplayNotices(Rate, notes.Add);
+        Check(notes.Count == 1 && notes[0].Text == "fixed",
+            "recovery at clip start supersedes old outage, removed routes are forgotten");
+        buffer.Clear();
+        notes.Clear();
+        for (int i = 0; i < 5000; i++)
+            buffer.Note(new(2 * Rate, mic, "event " + i, RecordingNoticeKind.Info));
+        buffer.ReplayNotices(2 * Rate, notes.Add);
+        Check(notes.Count < 5000 && notes[0].Source == null && notes[^1].Text == "event 4999",
+            "buffered journal is bounded and keeps recent entries");
+        notes.Clear();
+        buffer.Clear();
+        buffer.ReplayNotices(2 * Rate, notes.Add);
+        Check(notes.Count == 0, "discard clears all notices, faults and overflow state");
     }
 
     private static void ClockAndBuffer()

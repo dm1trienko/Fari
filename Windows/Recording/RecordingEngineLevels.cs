@@ -23,10 +23,9 @@ public sealed partial class RecordingEngine
         bool microphone = source.Kind == RecorderSourceKind.Microphone;
         bool audible = meter.Sound != null && silence < 1.5;
         float volume = Math.Clamp((20 * MathF.Log10(MathF.Max(meter.Peak, .0001f)) + 60) / 60, 0, 1);
-        if (microphone && gap >= 3)
+        if (microphone && gap >= 3 && input.FailIfStalled(mark))
         {
             notice = source.Name + " · нет данных. Проверь микрофон и разрешения.";
-            input.Fail("Нет данных с микрофона.");
             return new(id, 0, "Нет данных", Fault: true, Silent: true);
         }
         if (phase == Recording && source.Record && !audible)
@@ -84,16 +83,24 @@ public sealed partial class RecordingEngine
                 if (run.Alerts.GetValueOrDefault(id) != notice)
                 {
                     run.Alerts[id] = notice;
-                    run.Tape?.Note(mark, id, notice);
+                    var kind = source.Record && input?.Failure != null ? RecordingNoticeKind.Fault :
+                        input?.Backup == true ? RecordingNoticeKind.Recovery : RecordingNoticeKind.Info;
+                    run.Tape?.Note(mark, id, notice, kind);
                 }
             }
-            else if (run.Alerts.Remove(id) && input != null && phase != Paused)
-                run.Tape?.Note(mark, id, "Источник снова доступен · " + source.Name);
+            else if (run.Alerts.Remove(id) && phase != Paused)
+            {
+                if (input != null)
+                    run.Tape?.Note(mark, id, "Источник снова доступен · " + source.Name, RecordingNoticeKind.Recovery);
+                else if (phase == Buffering && source.Record)
+                    run.Tape?.Note(mark, id, "Запись отключена · " + source.Name, RecordingNoticeKind.Recovery);
+            }
 
             if (source.Kind == RecorderSourceKind.Microphone && meter.Gaps > run.Gaps.GetValueOrDefault(id))
             {
                 run.Gaps[id] = meter.Gaps;
-                run.Tape?.Note(mark, id, "Пропуск данных · " + source.Name);
+                run.Tape?.Note(mark, id, "Пропуск данных · " + source.Name,
+                    source.Record ? RecordingNoticeKind.Gap : RecordingNoticeKind.Info);
             }
             levels.Add(item);
         }
@@ -107,11 +114,11 @@ public sealed partial class RecordingEngine
                 if (run.OutputAlerts.GetValueOrDefault(uid) != message)
                 {
                     run.OutputAlerts[uid] = message;
-                    run.Tape?.Note(mark, null, message);
+                    run.Tape?.Note(mark, null, message, RecordingNoticeKind.Fault, uid);
                 }
             }
             else if (run.OutputAlerts.Remove(uid))
-                run.Tape?.Note(mark, null, "Прослушивание восстановлено");
+                run.Tape?.Note(mark, null, "Прослушивание восстановлено", RecordingNoticeKind.Recovery, uid);
         }
 
         lock (publication)

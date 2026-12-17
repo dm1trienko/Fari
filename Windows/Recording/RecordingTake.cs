@@ -36,6 +36,7 @@ internal sealed class RecordingTake : IAsyncDisposable
     private RecordingClock? timeline;
     private long checkpoint, spaceCheck;
     private string? spaceWarning, metadataWarning;
+    internal bool HadInputLoss { get; private set; }
 
     internal RecordingTake(RecordingLibrary library, int seconds, long now)
     {
@@ -255,6 +256,10 @@ internal sealed class RecordingTake : IAsyncDisposable
         timeline = new(origin);
         foreach (var id in issues.Keys.Except(ids).ToArray()) issues.Remove(id);
         foreach (var (id, message) in issues) AddEvent(0, id, message);
+        history.ReplayNotices(origin, note =>
+        {
+            if (note.Source is not Guid id || ids.Contains(id)) AddNotice(note);
+        });
         foreach (var (id, track) in tracks)
         {
             if (history.MissedStart(id, origin))
@@ -274,7 +279,8 @@ internal sealed class RecordingTake : IAsyncDisposable
         if (history != null)
         {
             enabled = profile.Sources.Where(s => s.Record && !s.Muted).Select(s => s.Id).ToHashSet();
-            history.Configure(profile.BufferSeconds, selected, now);
+            history.Configure(profile.BufferSeconds, selected, now,
+                profile.Sources.Where(s => !s.Muted).SelectMany(s => s.OutputUids));
             return true;
         }
         if (session == null) return false;
@@ -319,10 +325,21 @@ internal sealed class RecordingTake : IAsyncDisposable
         Persist();
     });
 
-    internal void Note(long now, Guid? id, string text) => work.Writer.TryWrite(() =>
+    internal void Note(long now, Guid? id, string text, RecordingNoticeKind kind = RecordingNoticeKind.Info,
+        string? output = null) => work.Writer.TryWrite(() =>
     {
-        if (timeline != null) AddEvent(Seconds(timeline.Elapsed(now)), id, text);
+        var note = new RecordingNotice(now, id, text, kind, output);
+        if (history != null) history.Note(note);
+        else if (session != null) AddNotice(note);
     });
+
+    private void AddNotice(RecordingNotice note)
+    {
+        if (note.Source is Guid id && tracks.ContainsKey(id) &&
+            note.Kind is RecordingNoticeKind.Fault or RecordingNoticeKind.Gap)
+            HadInputLoss = true;
+        AddEvent(Seconds(timeline!.Elapsed(note.At)), note.Source, note.Text);
+    }
 
     private void AddEvent(double time, Guid? id, string text) =>
         session!.Events.Add(new RecorderEvent { Time = time, SourceId = id, Message = text });

@@ -67,6 +67,10 @@ internal sealed class RecordingClock(long start)
         : (short)0;
 }
 
+internal enum RecordingNoticeKind { Info, Fault, Recovery, Gap }
+internal readonly record struct RecordingNotice(long At, Guid? Source, string Text, RecordingNoticeKind Kind,
+    string? Output = null);
+
 /// <summary>
 /// Sparse half-second RAM pages. Nothing reaches the library until explicitly
 /// saved. The bitmap distinguishes a real silent packet from an absent packet.
@@ -77,6 +81,10 @@ internal sealed class RecordingHistory
     private const int BudgetSeconds = 2400; // ~245 MB at the maximum combined duration
     private readonly Dictionary<Guid, SortedDictionary<long, Page>> tracks = [];
     private readonly Dictionary<Guid, long> firstPackets = [];
+    private const int NoticeLimit = 2048;
+    private readonly Queue<RecordingNotice> notices = [];
+    private readonly Dictionary<(Guid? Source, string? Output), RecordingNotice> priorFaults = [];
+    private long? droppedNotice;
     private long cutoff;
     private int seconds;
 
@@ -116,16 +124,63 @@ internal sealed class RecordingHistory
         }
     }
 
-    internal void Configure(int duration, IEnumerable<Guid> keep, long now)
+    internal void Configure(int duration, IEnumerable<Guid> keep, long now, IEnumerable<string>? outputs = null)
     {
         seconds = duration;
-        foreach (var id in tracks.Keys.Except(keep).ToArray())
+        var selected = keep.ToHashSet();
+        foreach (var id in tracks.Keys.Except(selected).ToArray())
         {
             foreach (var page in tracks[id].Values) Array.Clear(page.Samples);
             tracks.Remove(id);
             firstPackets.Remove(id);
         }
+        var ports = outputs?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool Keep(Guid? id, string? output) => (!id.HasValue || selected.Contains(id.Value)) &&
+            (output == null || ports?.Contains(output) == true);
+        foreach (var key in priorFaults.Keys.Where(k => !Keep(k.Source, k.Output)).ToArray())
+            priorFaults.Remove(key);
+        for (int count = notices.Count; count > 0; count--)
+        {
+            var note = notices.Dequeue();
+            if (Keep(note.Source, note.Output)) notices.Enqueue(note);
+        }
         Expire(now);
+    }
+
+    // Keep an outage spanning the left edge of the clip, but discard a
+    // fault/recovery pair if both events predate the retained audio.
+    private void AdvanceNotice()
+    {
+        var note = notices.Dequeue();
+        var key = (note.Source, note.Output);
+        if (note.Kind == RecordingNoticeKind.Fault) priorFaults[key] = note;
+        if (note.Kind == RecordingNoticeKind.Recovery) priorFaults.Remove(key);
+    }
+
+    internal void Note(RecordingNotice note)
+    {
+        if (seconds == 0) return;
+        if (notices.Count == NoticeLimit)
+        {
+            droppedNotice = notices.Peek().At;
+            AdvanceNotice();
+        }
+        notices.Enqueue(note);
+    }
+
+    internal void ReplayNotices(long origin, Action<RecordingNotice> emit)
+    {
+        while (notices.TryPeek(out var first) && first.At < origin) AdvanceNotice();
+        foreach (var note in notices)
+        {
+            if (note.At > origin) break;
+            if (note.Kind is RecordingNoticeKind.Fault or RecordingNoticeKind.Recovery)
+                priorFaults.Remove((note.Source, note.Output));
+        }
+        if (droppedNotice >= origin)
+            emit(new(origin, null, "Часть событий буфера не поместилась в журнал.", RecordingNoticeKind.Info));
+        foreach (var note in priorFaults.Values) emit(note with { At = origin });
+        foreach (var note in notices) emit(note);
     }
 
     internal void Clear()
@@ -134,6 +189,9 @@ internal sealed class RecordingHistory
             foreach (var page in track.Values) Array.Clear(page.Samples);
         tracks.Clear();
         firstPackets.Clear();
+        notices.Clear();
+        priorFaults.Clear();
+        droppedNotice = null;
     }
 
     private void Expire(long now)
@@ -142,6 +200,7 @@ internal sealed class RecordingHistory
         long lifetime = Math.Min(seconds == 0 ? 8 : seconds, BudgetSeconds / Math.Max(1, tracks.Count));
         long next = now - lifetime * RecordingClock.Rate;
         if (next <= cutoff) return;
+        while (notices.TryPeek(out var note) && note.At < next) AdvanceNotice();
         long boundary = next / PageFrames;
         foreach (var track in tracks.Values)
         {

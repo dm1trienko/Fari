@@ -73,11 +73,30 @@ public sealed partial class RecordingEngine
     private async Task<AudioDevices> DevicesAsync(RecorderProfile profile, RecordingPhase mode, CancellationToken ct)
     {
         var devices = await audio.DevicesAsync(ct).ConfigureAwait(false);
+        ValidateDevices(profile, mode, devices);
+        return devices;
+    }
+
+    private static void ValidateDevices(RecorderProfile profile, RecordingPhase mode, AudioDevices devices,
+        Guid? deferred = null)
+    {
         if (profile.VirtualMic && (mode != Monitoring || !ValidVirtualMic(profile, devices)))
             throw new InvalidOperationException("Список устройств изменился. " + VirtualMicProblem);
-        if (WindowsAudioPlatform.RouteProblem(Effective(profile, mode), devices) is { } problem)
+        var routes = Effective(profile, mode).Where(s => s.Id != deferred);
+        if (WindowsAudioPlatform.RouteProblem(routes, devices) is { } problem)
             throw new InvalidOperationException(problem);
-        return devices;
+    }
+
+    // Windows may move the default input onto an already selected USB mic.
+    // Keep the failed default track offline until the two endpoints differ.
+    // Its duplicate must not block recovery of an unrelated app or output.
+    private static Guid? DeferredDefault(Run run, AudioDevices devices)
+    {
+        if (devices.Inputs.FirstOrDefault(e => e.IsDefault) is not { } endpoint) return null;
+        if (!run.Inputs.Values.Any(i => !i.Backup && i.Source.Kind == RecorderSourceKind.Microphone &&
+                Uids.Equals(i.Source.Uid, endpoint.Uid))) return null;
+        return run.Inputs.Values.FirstOrDefault(i => i.Failure != null &&
+            i.Source.Kind == RecorderSourceKind.Microphone && i.Source.Uid == null)?.Source.Id;
     }
 
     private static bool SameDevice(RecorderSource a, RecorderSource b) =>
@@ -127,10 +146,12 @@ public sealed partial class RecordingEngine
         if (profile.VirtualMic) run.Mix.Configure([], run.Outputs);
         try
         {
-            var devices = await DevicesAsync(profile, status.Phase, ct).ConfigureAwait(false);
+            var devices = await audio.DevicesAsync(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
+            var deferred = DeferredDefault(run, devices);
+            ValidateDevices(profile, status.Phase, devices, deferred);
             await ConnectAsync(run, profile, devices, status.Phase, mark,
-                CancellationToken.None, retry, automatic: retry == null).ConfigureAwait(false);
+                CancellationToken.None, retry, automatic: retry == null, deferred: deferred).ConfigureAwait(false);
         }
         catch (Exception ex) when (profile.VirtualMic)
         {
@@ -150,13 +171,15 @@ public sealed partial class RecordingEngine
     }
 
     private async Task ConnectAsync(Run run, RecorderProfile profile, AudioDevices devices, RecordingPhase mode,
-        long mark, CancellationToken ct, Guid? retry = null, bool automatic = false, bool retryOnStart = false)
+        long mark, CancellationToken ct, Guid? retry = null, bool automatic = false, bool retryOnStart = false,
+        Guid? deferred = null)
     {
         // Keep muted and temporarily unavailable apps in the exclusion list.
         // Closing changed system streams before opening any new app prevents
         // hearing that app on both the system and isolated tracks.
         var requested = Effective(profile, mode).Where(s => !s.Muted && (s.Record || s.OutputUids.Count > 0))
             .ToDictionary(s => s.Id);
+        if (deferred is Guid held) requested[held] = requested[held] with { OutputUids = [] };
         var active = requested.ToDictionary();
         var outputs = requested.Values.SelectMany(s => s.OutputUids).ToHashSet(Uids);
         var previous = run.Profile.Sources.ToDictionary(s => s.Id);
@@ -165,6 +188,12 @@ public sealed partial class RecordingEngine
         {
             if (active.TryGetValue(id, out var next))
             {
+                if (id == deferred)
+                {
+                    input.Configure(next, run.Tape, mode == Paused, mark);
+                    closing.Add(CloseAsync(input, run));
+                    continue;
+                }
                 bool keepBackup = input.Backup && profile.FallbackMic && previous.TryGetValue(id, out var old)
                     && SameDevice(old, next) && !UsesMic(requested.Values, input.Source.Uid, devices, id);
                 if (keepBackup && id != retry)

@@ -109,7 +109,12 @@ public sealed partial class RecordingEngine : IRecordingEngine
                 {
                     long start = await active.Tape!.BeginAsync(profile, mark, date).ConfigureAwait(false);
                     active.Clock = new(start);
-                    if (previous.Phase != Idle) active.Alerts.Clear();
+                    // A saved buffer already contains its active alerts.
+                    if (previous.Phase == Monitoring)
+                    {
+                        active.Alerts.Clear();
+                        active.OutputAlerts.Clear();
+                    }
                 }
             }
             catch
@@ -297,6 +302,8 @@ public sealed partial class RecordingEngine : IRecordingEngine
                 var quiet = saved.Tracks.Where(t => t.Source.Record && !t.Source.Muted &&
                     !t.Waveform.Any(p => p > .0005f)).Select(t => t.Source.Name).ToArray();
                 if (quiet.Length != 0) warning = "Нет слышимого звука · " + string.Join(", ", quiet);
+                else if (active.Tape?.HadInputLoss == true)
+                    warning = "Во время записи были перебои со звуком. Проверь журнал.";
             }
             return saved;
         }
