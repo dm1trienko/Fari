@@ -12,6 +12,7 @@ internal sealed class ChildLoopback : WasapiWorker
 {
     private readonly Tone child;
     private readonly Detector detector = new();
+    private readonly TaskCompletionSource active = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool stopped;
     private ChildLoopback(Tone child) : base(_ => { }) => this.child = child;
     internal bool SignalFound => detector.Match;
@@ -19,6 +20,15 @@ internal sealed class ChildLoopback : WasapiWorker
     internal bool Success => stopped && SignalFound;
     internal bool CleanStop => stopped;
     internal bool NonSilent { get; private set; }
+
+    // Some endpoints suppress silent packets. In that case the bounded
+    // warmup expires and the same three-tone check is still mandatory.
+    internal async Task WaitForPackets(CancellationToken ct)
+    {
+        try { await active.Task.WaitAsync(TimeSpan.FromSeconds(2), ct); }
+        catch (TimeoutException) { Console.WriteLine("app_warmup=no_idle_packets"); return; }
+        Console.WriteLine("app_warmup=receiving");
+    }
 
     internal static async Task<ChildLoopback> Open(Tone child, CancellationToken ct)
     {
@@ -64,6 +74,7 @@ internal sealed class ChildLoopback : WasapiWorker
                         foreach (float sample in packet.Samples)
                             if (Math.Abs(sample) > .001f) { NonSilent = true; break; }
                     detector.Add(packet.Samples);
+                    if (detector.Frames >= Signal.Rate / 10) active.TrySetResult();
                     Array.Clear(packet.Samples);
                 }
             }

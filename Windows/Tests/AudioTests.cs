@@ -418,6 +418,47 @@ public static class AudioTests
             }
         });
         await Task.WhenAll(producer, consumer);
+        await ColdPlayback(limit.Token);
+    }
+
+    private static async Task ColdPlayback(CancellationToken ct)
+    {
+        var ring = new OutputRing();
+        int block = DeviceCheck.Signal.Block;
+        var mono = new float[block * DeviceCheck.Signal.Blocks];
+        for (int i = 0; i < DeviceCheck.Signal.Blocks; i++)
+            DeviceCheck.Signal.Fill(mono.AsSpan(i * block, block), i);
+        var play = ring.WriteAndDrainAsync(mono, ct);
+        // The first loopback check on a newly restarted virtual endpoint
+        // lost about 820 ms. Hold the consumer beyond the 250 ms queue.
+        await Task.Delay(820, ct);
+        Check(!play.IsCompleted, "playback finished before the first render callback");
+        var stereo = new float[2 * 617];
+        var detector = new DeviceCheck.Detector();
+        int offset = 0;
+        while (offset < mono.Length)
+        {
+            ct.ThrowIfCancellationRequested();
+            int n = ring.ReadStereo(stereo);
+            if (n == 0) { await Task.Delay(1, ct); continue; }
+            for (int i = 0; i < n; i++)
+            {
+                Check(stereo[2 * i] == mono[offset + i] && stereo[2 * i + 1] == mono[offset + i],
+                    "tone changed after a partial queue write");
+                stereo[i] = stereo[2 * i];
+            }
+            detector.Add(stereo.AsSpan(0, n));
+            offset += n;
+        }
+        await play.WaitAsync(ct);
+        Check(detector.Match && detector.Frames == mono.Length && ring.ReadStereo(stereo) == 0,
+            "delayed renderer lost or repeated test tones");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var stalled = ring.WriteAndDrainAsync(mono.AsMemory(0, block), stop.Token);
+        stop.Cancel();
+        try { await stalled; Check(false, "drain ignored cancellation"); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Console.WriteLine("PASS cold output, exact three-tone playback, partial writes and cancelled drain.");
     }
 
     private static void NativeLayout()

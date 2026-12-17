@@ -86,20 +86,18 @@ internal sealed class Tone : IAsyncDisposable
                 Console.WriteLine("READY");
                 return await Console.In.ReadLineAsync(ct) is null ? Program.Success : Program.Usage;
             }
-            await using var output = await new WindowsAudioPlatform().StartOutputAsync("", _ => limit.Cancel(), ct);
+            await using var output = await WasapiOutput.Start("", _ => limit.Cancel(), ct);
+            var samples = new float[Signal.Block * Signal.Blocks];
+            // Opening the client does not guarantee that the endpoint has
+            // consumed any samples yet. Prime it silently before reporting READY.
+            await output.PlayAsync(samples.AsMemory(0, Signal.Rate / 10), ct);
+            for (int i = 0; i < Signal.Blocks; i++)
+                Signal.Fill(samples.AsSpan(i * Signal.Block, Signal.Block), i);
             Console.WriteLine("READY");
             if (await Console.In.ReadLineAsync(ct) != "PLAY") return Program.Usage;
-            var samples = new float[Signal.Block];
-            double start = AudioClock.Now;
-            for (int i = 0; i < Signal.Blocks; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                double wait = start + i * Signal.Block / (double)Signal.Rate - AudioClock.Now - .06;
-                if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait), ct);
-                Signal.Fill(samples, i);
-                output.Write(samples);
-            }
-            await Task.Delay(350, ct);
+            await output.PlayAsync(samples, ct);
+            // Leave time for the endpoint and loopback buffers to drain too.
+            await Task.Delay(250, ct);
             Console.WriteLine("DONE");
             // Keep the process alive until its loopback has been stopped.
             await Console.In.ReadLineAsync(ct);

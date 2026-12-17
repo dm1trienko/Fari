@@ -170,6 +170,7 @@ internal static class Program
 
         await using var tone = app ? await Tone.Create(ct) : null;
         await using var probe = tone == null ? null : await ChildLoopback.Open(tone, ct);
+        if (probe != null) await probe.WaitForPackets(ct);
         var meter = new MicrophoneMeter();
         int broken = 0;
         var microphone = input == null ? null : await platform.StartInputAsync(RecorderSource.Mic(input.Uid),

@@ -22,6 +22,11 @@ internal sealed class WasapiOutput(string uid, Action<string> failed) : WasapiWo
         if (IsOpen) ring.Write(samples);
     }
 
+    // Finite playback on a dedicated output. Real-time routes still use
+    // nonblocking Write and never wait inside their capture callbacks.
+    internal Task PlayAsync(ReadOnlyMemory<float> samples, CancellationToken ct) =>
+        ring.WriteAndDrainAsync(samples, ct);
+
     protected override void Run(CancellationToken ct)
     {
         using var devices = new MMDeviceEnumerator();
@@ -84,6 +89,23 @@ internal sealed class OutputRing(int capacity = AudioClock.Rate / 4)
     private readonly float[] mono = new float[capacity];
     private long written, read;
     private int writing;
+
+    // Single producer, paced by frames consumed on the render thread. A cold
+    // device may stall for longer than the entire queue. Never drop the tail
+    // of a partial write or report completion with samples still queued.
+    internal async Task WriteAndDrainAsync(ReadOnlyMemory<float> samples, CancellationToken ct)
+    {
+        while (!samples.IsEmpty)
+        {
+            ct.ThrowIfCancellationRequested();
+            int accepted = Write(samples.Span);
+            samples = samples[accepted..];
+            if (!samples.IsEmpty) await Task.Delay(5, ct).ConfigureAwait(false);
+        }
+        long target = Volatile.Read(ref written);
+        while (Volatile.Read(ref read) < target)
+            await Task.Delay(5, ct).ConfigureAwait(false);
+    }
 
     internal int Write(ReadOnlySpan<float> input)
     {
