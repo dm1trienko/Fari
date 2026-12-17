@@ -5,3 +5,13 @@ Windows/**/*.ico binary
 # Keep upstream notices byte-for-byte, including original line endings and spacing.
 Windows/Packaging/Notices/*.txt -text -whitespace
 .github/workflows/windows.yml text eol=lf
+.gitattributes text eol=lf
+LICENSE text eol=lf
+licenses/GigaAM-MIT.txt text eol=lf
+licenses/Rust-stdlib-COPYRIGHT.html text eol=lf
+licenses/Sherpa-Diarization-NOTICE.txt text eol=lf
+licenses/Silero-VAD-MIT.txt text eol=lf
+scripts/ffmpeg-source.conf text eol=lf
+scripts/tinyasr-files.sha1 text eol=lf
+scripts/giga-manifest.json text eol=lf
+Runtime/giga_worker.py text eol=lf

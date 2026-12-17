@@ -15,7 +15,7 @@ import time
 import wave
 import zipfile
 
-from Bundle import VERSION, APP, RESOURCES, ROOT, sha256
+from Bundle import VERSION, APP, RESOURCES, ROOT, SHARED, sha256
 
 
 def require(ok, message):
@@ -61,6 +61,25 @@ def artifacts(root: Path):
                                     for f in files), "Unexpected content in source archive")
         print("Verified", name)
     return root / (prefix + "Setup-x64.exe"), root / (prefix + "Windows-x64.zip")
+
+
+def check_source_archive(archive: Path):
+    """Verify every project source against the committed Git blob, even on a CRLF checkout."""
+    entries = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", "HEAD", "--", "Windows", *SHARED], cwd=ROOT)
+    expected = {}
+    for row in entries.rstrip(b"\0").split(b"\0"):
+        meta, name = row.split(b"\t", 1)
+        expected[name.decode("utf-8")] = meta.split()[-1].decode("ascii")
+    require(set(SHARED) <= expected.keys(), "Missing shared build inputs in Git")
+    with zipfile.ZipFile(archive) as source:
+        for path, digest in expected.items():
+            contents = source.read("Fari-source/" + path)
+            actual = hashlib.sha1(f"blob {len(contents)}\0".encode() + contents).hexdigest()
+            require(actual == digest, "Source archive differs from Git: " + path)
+        require(all(name.removeprefix("Fari-source/") in expected for name in source.namelist()
+                    if name.startswith("Fari-source/Windows/")), "Untracked Windows source in package")
+    print(f"PASS {len(expected)} packaged project files match their Git blobs", flush=True)
 
 
 def check_packages(location: Path, portable: Path):
@@ -271,6 +290,7 @@ def main():
     args = parser.parse_args()
     pair = artifacts(args.output.resolve())
     if args.runner_test:
+        check_source_archive(args.output / f"Fari-{VERSION}-Windows-source.zip")
         runner_test(*pair)
 
 

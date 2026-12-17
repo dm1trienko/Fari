@@ -23,6 +23,7 @@ ROOT = WINDOWS.parent
 WORK = ROOT / ".build/win"
 VERSION = ET.parse(WINDOWS / "Directory.Build.props").findtext(".//Version")
 SHARED = [
+    ".gitattributes",
     "LICENSE", "scripts/ffmpeg-source.conf", "scripts/tinyasr-files.sha1", "scripts/giga-manifest.json",
     "Runtime/giga_worker.py", ".github/workflows/windows.yml", "licenses/Sherpa-Diarization-NOTICE.txt",
     "licenses/Silero-VAD-MIT.txt", "licenses/GigaAM-MIT.txt", "licenses/Rust-stdlib-COPYRIGHT.html",
