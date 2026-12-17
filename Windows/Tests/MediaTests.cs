@@ -144,6 +144,7 @@ public static class MediaTests
                 session.Title == Path.GetFileNameWithoutExtension(input) && session.Duration == Duration,
                 "Import metadata did not survive reload.");
             string directory = library.DirectoryFor(session.Id);
+            InterruptedImport(work, session, directory);
             for (int i = 0; i < channels.Length; i++)
             {
                 var track = session.Tracks[i];
@@ -176,6 +177,8 @@ public static class MediaTests
             Check(suffix.Length == Frames - Rate, $"AAC seek drifted ({suffix.Length} frames).");
 
             string? fixture = Environment.GetEnvironmentVariable("FARI_SPEECH_WAV");
+            if (speech.AvailableModels.Contains("tiny"))
+                await EmptyRetry(jobs, library, timeout.Token);
             if (!string.IsNullOrEmpty(fixture))
                 await Recognize(jobs, library, Path.GetFullPath(fixture), timeout.Token);
             Check(!Directory.EnumerateFileSystemEntries(temp).Any(), "Temporary job file leaked.");
@@ -336,6 +339,61 @@ public static class MediaTests
             library.Session(mono.Id)!.Tracks.Single().File == track.File && Digest(wav) == track.Sha256 &&
             !File.Exists(Path.ChangeExtension(wav, ".m4a")), "Substituted AAC committed or unrelated audio deleted.");
         File.Delete(changed!);
+    }
+
+    private static void InterruptedImport(string work, RecorderSession imported, string source)
+    {
+        var item = imported.DeepCopy() with { Finished = false, FolderId = null };
+        string root = Path.Combine(work, "ImportRecovery");
+        string destination;
+        void Copy(RecorderTrack t) => File.Copy(Path.Combine(source, t.File), Path.Combine(destination, t.File));
+        using (var owner = new RecordingLibrary(root))
+        {
+            destination = owner.Create(item);
+            Copy(item.Tracks[0]);
+            // The first verified FFmpeg WAV arrived before the final Save.
+        }
+        using (var first = new RecordingLibrary(root))
+        {
+            first.Load();
+            var row = first.Session(item.Id)!;
+            Check(row.Interrupted && row.Finished && row.Duration == imported.Duration &&
+                row.Tracks[0].Issue == null && row.Tracks[1].Issue != null, "interrupted import became unplayable");
+        }
+        Copy(item.Tracks[1]);
+        using var second = new RecordingLibrary(root);
+        second.Load();
+        var result = second.Session(item.Id)!;
+        Check(result.Duration == imported.Duration && result.Events.Count == 1 &&
+            result.Tracks.All(t => t.Issue == null && t.Duration == imported.Duration &&
+                t.Sha256 == Digest(Path.Combine(destination, t.File))), "returning import was modified or lost");
+    }
+
+    private static async Task EmptyRetry(AudioJobs jobs, RecordingLibrary library, CancellationToken ct)
+    {
+        var source = RecorderSource.Mic();
+        var track = new RecorderTrack { Source = source, File = source.Filename, Duration = 1 };
+        var session = new RecorderSession { Title = "Проверка повтора", Duration = 1, Tracks = [track],
+            Quality = RecorderQuality.Wav, Model = "giga",
+            Phrases = [new RecorderPhrase { SourceId = track.Id, End = .8, Text = "Прежняя фраза", Speaker = 2 }] };
+        string directory = library.Create(session);
+        string wave = Path.Combine(directory, track.File);
+        using (var wav = new RecordingWav(wave)) wav.Resize(Rate);
+        track.Bytes = new FileInfo(wave).Length;
+        track.Sha256 = Digest(wave);
+        session.Finished = true;
+        library.Save(session);
+        library.Release(session.Id);
+        string text = Path.Combine(directory, "transcript.txt"), json = Path.Combine(directory, "transcript.json");
+        string original = Digest(text), timing = Digest(json);
+        await Fails<InvalidDataException>(() => jobs.PrepareAsync(library, session.Id, "tiny",
+            new HashSet<Guid> { track.Id }, true, false, false, Ignore, ct));
+        using var restart = new RecordingLibrary(library.Root);
+        restart.Load();
+        var saved = restart.Session(session.Id)!;
+        Check(saved.Model == session.Model && saved.Pending?.Model == "tiny" && saved.Title == session.Title &&
+            saved.Phrases.SequenceEqual(session.Phrases) && original == Digest(text) && timing == Digest(json) &&
+            Digest(wave) == track.Sha256, "empty recognition erased a previous transcript, timestamps or source audio");
     }
 
     private static async Task Recognize(AudioJobs jobs, RecordingLibrary library, string fixture, CancellationToken ct)

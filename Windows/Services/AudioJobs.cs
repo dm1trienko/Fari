@@ -163,7 +163,7 @@ public sealed class AudioJobs(MediaTools media, SpeechService speech, SpeakerSer
                     .ConfigureAwait(false);
                 if (fingerprint != await MediaTools.HashAsync(path,ct).ConfigureAwait(false))
                     throw new IOException("Дорожка изменилась во время расшифровки.");
-                phrases.AddRange(result);
+                phrases.AddRange(result.Where(p => !string.IsNullOrWhiteSpace(p.Text)));
                 done += 4;
             }
         }
@@ -173,6 +173,14 @@ public sealed class AudioJobs(MediaTools media, SpeechService speech, SpeakerSer
             if (model != null)
             {
                 var ids = inputs.Select(t => t.Id).ToHashSet();
+                // A recognizer can finish normally without finding speech.
+                // Commit the selected tracks as a group only once every
+                // existing transcript has a replacement. Keep Pending on
+                // failure so a retry can use the same set of tracks.
+                var recognized = phrases.Select(p => p.SourceId).ToHashSet();
+                if (s.Phrases.Any(p => ids.Contains(p.SourceId) && !recognized.Contains(p.SourceId) &&
+                                       !string.IsNullOrWhiteSpace(p.Text)))
+                    throw new InvalidDataException("Для одной из дорожек не получен новый текст. Прежняя расшифровка сохранена.");
                 s.Phrases = s.Phrases.Where(p => !ids.Contains(p.SourceId)).Concat(phrases)
                     .OrderBy(p => p.Start).ThenBy(p => p.End).ToList();
                 s.Model = model;

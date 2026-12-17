@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using static Fari.LibraryFiles;
@@ -121,6 +122,13 @@ internal static class LibraryMetadata
         return new Entry(directory, session.DeepCopy(), Fingerprint(bytes));
     }
 
+    // These are also the recovery markers in previously saved v1 archives.
+    // Keep an interrupted recording usable while individual WAVs are absent.
+    private const string Missing = "Файл дорожки недоступен.";
+    private const string Empty = "Нет сохраненных данных.";
+    private const string Damaged = "Не удалось восстановить WAV. Исходный файл сохранен.";
+    private const string DamagedMac = "Не удалось восстановить дорожку. Исходный файл оставлен на диске.";
+
     internal static Entry Recover(Entry entry)
     {
         var item = entry.Session;
@@ -130,20 +138,20 @@ internal static class LibraryMetadata
             var path = Path.Combine(entry.Directory, track.File);
             if (!IsFile(path))
             {
-                track.Issue = "Файл дорожки недоступен.";
+                track.Issue = Missing;
                 continue;
             }
             if (track.File == track.Source.Filename)
             {
                 try
                 {
-                    track.Duration = RecordingWav.Repair(path);
+                    track.Duration = RecoverWave(track, path);
                     track.Bytes = new FileInfo(path).Length;
-                    if (track.Duration == 0) track.Issue = "Нет сохраненных данных.";
+                    if (track.Duration == 0) track.Issue = Empty;
                 }
                 catch (InvalidDataException)
                 {
-                    track.Issue = "Не удалось восстановить WAV. Исходный файл сохранен.";
+                    track.Issue = Damaged;
                     continue;
                 }
             }
@@ -156,6 +164,70 @@ internal static class LibraryMetadata
         return Persist(entry.Directory, item);
     }
 
+    private static bool DeferredWave(RecorderTrack t) =>
+        t.File == t.Source.Filename && t.Issue is Missing or Empty or Damaged or DamagedMac;
+
+    internal static bool NeedsWaveRetry(RecorderSession session) =>
+        session.Finished && session.Interrupted && session.Tracks.Any(DeferredWave);
+
+    private static double RecoverWave(RecorderTrack track, string path)
+    {
+        if (track.Sha256 == null) return RecordingWav.Repair(path);
+
+        // Imports are fully analyzed before publication. Their standard WAV
+        // header may differ from the live recorder's private repair format.
+        // A matching hash lets us reuse the known timing without ever writing.
+        using var input = OpenRead(path, allowReplace: false);
+        var digest = Convert.ToHexString(SHA256.HashData(input));
+        if (!string.Equals(digest, track.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Контрольная сумма дорожки не совпала.");
+        if (track.Duration > 0 && track.Bytes == input.Length) return track.Duration;
+        input.Position = 0;
+        long frames = OriginalFrames(input);
+        if (frames == 0) throw new InvalidDataException("Не удалось определить длительность WAV.");
+        return frames / (double)AudioClock.Rate;
+    }
+
+    // Called with the session lease after rereading the manifest. A sync
+    // client may deliver a track after the first startup recovery. Never
+    // modify a previously checksummed original or shorten a known checkpoint.
+    internal static Entry? RetryWaves(Entry entry)
+    {
+        var item = entry.Session;
+        if (!NeedsWaveRetry(item)) return null;
+        bool changed = false;
+        foreach (var track in item.Tracks.Where(DeferredWave))
+        {
+            string path = Path.Combine(entry.Directory, track.File);
+            try
+            {
+                if (!IsFile(path)) continue;
+                long size = new FileInfo(path).Length;
+                if (size < RecordingWav.HeaderBytes + 2 || size < track.Bytes) continue;
+                double seconds = RecoverWave(track, path);
+                if (seconds <= 0) continue;
+                track.Bytes = new FileInfo(path).Length;
+                track.Duration = seconds;
+                track.Issue = null;
+                item.Duration = Math.Max(item.Duration, seconds);
+                changed = true;
+            }
+            // A foreign, partial or busy file is left for a later startup.
+            catch (Exception ex) when (IsFileProblem(ex)) { }
+        }
+        return changed ? Persist(entry.Directory, item) : null;
+    }
+
+    private static long OriginalFrames(Stream input)
+    {
+        long size = input.Length;
+        if (size <= RecordingWav.HeaderBytes || size % 2 != 0) return 0;
+        long frames = (size - RecordingWav.HeaderBytes) / 2;
+        Span<byte> header = stackalloc byte[RecordingWav.HeaderBytes];
+        input.ReadExactly(header);
+        return header.SequenceEqual(RecordingWav.Header(frames)) ? frames : 0;
+    }
+
     internal static void InspectTracks(Entry entry)
     {
         foreach (var track in entry.Session.Tracks)
@@ -165,9 +237,10 @@ internal static class LibraryMetadata
             if (exists)
             {
                 using var input = OpenRead(path);
-                if (track.Bytes > 0 && track.Bytes != input.Length) track.Issue = "Изменился размер файла дорожки.";
+                if (track.Bytes > 0 && track.Bytes != input.Length && !DeferredWave(track))
+                    track.Issue = "Изменился размер файла дорожки.";
             }
-            else track.Issue ??= "Файл дорожки недоступен.";
+            else track.Issue ??= Missing;
 
             if (track.File == track.Source.Filename) continue;
             var wav = Path.Combine(entry.Directory, track.Source.Filename);
@@ -175,16 +248,12 @@ internal static class LibraryMetadata
                 string.Equals(Hash(path), track.Sha256, StringComparison.OrdinalIgnoreCase)))) continue;
             // Keep both files. Use the original only if its header agrees with its exact size.
             using var original = OpenRead(wav);
-            var size = original.Length;
-            if (size <= RecordingWav.HeaderBytes || size % 2 != 0) continue;
-            long frames = (size - RecordingWav.HeaderBytes) / 2;
-            var header = new byte[RecordingWav.HeaderBytes];
-            original.ReadExactly(header);
-            if (!header.AsSpan().SequenceEqual(RecordingWav.Header(frames))) continue;
+            long frames = OriginalFrames(original);
+            if (frames == 0) continue;
             track.File = track.Source.Filename;
             track.Sha256 = null;
             track.Duration = frames / (double)AudioClock.Rate;
-            track.Bytes = size;
+            track.Bytes = original.Length;
             track.Issue = "Копия не прошла проверку. Используется исходный WAV.";
         }
     }

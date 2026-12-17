@@ -165,6 +165,71 @@ public static class LibraryTests
         Reject(() => peer.Create(Session()));
     }
 
+    private static void DelayedWaves(string root)
+    {
+        var item = Session(4);
+        string directory;
+        var verified = RecordingWav.Header(24_000).Concat(new byte[48_000]).ToArray();
+        item.Tracks[2].Sha256 = Convert.ToHexStringLower(SHA256.HashData(verified));
+        item.Tracks[2].Bytes = verified.Length;
+        item.Tracks[3].Bytes = verified.Length;
+        using (var owner = new RecordingLibrary(root))
+        {
+            directory = owner.Create(item);
+            // Simulate a crash before any audio arrived on this computer.
+        }
+        string FileAt(int i) => Path.Combine(directory, item.Tracks[i].File);
+        string manifest = Path.Combine(directory, "session.json");
+        using (var first = new RecordingLibrary(root))
+        {
+            first.Load();
+            var row = first.Session(item.Id)!;
+            Check(row is { Interrupted: true, Finished: true, Duration: 0 } && row.Tracks.All(t => t.Issue != null),
+                "first recovery did not retain missing tracks");
+            first.Update(item.Id, s => s.Notes = "Заметка после прерывания");
+        }
+        var stale = RecordingWav.Header(0).Concat(Enumerable.Repeat((byte)45, 96_000)).ToArray();
+        File.WriteAllBytes(FileAt(0), stale);
+        File.WriteAllText(FileAt(1), new string('x', 160));
+        var changed = verified.ToArray();
+        changed[^1] ^= 0x7f;
+        File.WriteAllBytes(FileAt(2), changed);
+        File.WriteAllBytes(FileAt(3), stale[..200]);
+        var before = File.ReadAllBytes(manifest);
+        using (var preview = new RecordingLibrary(root))
+        {
+            preview.LoadReadOnly();
+            Check(preview.Session(item.Id)!.Duration == 0 && before.SequenceEqual(File.ReadAllBytes(manifest)) &&
+                stale.SequenceEqual(File.ReadAllBytes(FileAt(0))), "read-only view repaired a returning track");
+        }
+        using (var retry = new RecordingLibrary(root))
+        {
+            retry.Load();
+            var row = retry.Session(item.Id)!;
+            Check(row.Duration == 1 && row.Tracks[0] is { Issue: null, Duration: 1, Bytes: 96_080 } &&
+                row.Notes == "Заметка после прерывания" && row.Interrupted && row.Events.Count == 1,
+                "returning WAV was not restored or lost edits");
+            var audio = File.ReadAllBytes(FileAt(0));
+            Check(audio.AsSpan(0, 80).SequenceEqual(RecordingWav.Header(48_000)) &&
+                audio.AsSpan(80).SequenceEqual(stale.AsSpan(80)), "recovery changed PCM or left a stale header");
+            Check(row.Tracks.Skip(1).All(t => t.Issue != null) && File.ReadAllText(FileAt(1)) == new string('x', 160) &&
+                changed.SequenceEqual(File.ReadAllBytes(FileAt(2))) && stale[..200].SequenceEqual(File.ReadAllBytes(FileAt(3))),
+                "recovery accepted a foreign, replaced or partial track");
+        }
+        File.WriteAllBytes(FileAt(2), verified);
+        File.WriteAllBytes(FileAt(3), verified);
+        using var last = new RecordingLibrary(root);
+        last.Load();
+        var final = last.Session(item.Id)!;
+        Check(final.Tracks.Skip(2).All(t => t.Duration == .5 && t.Issue == null) && final.Duration == 1 &&
+            final.Tracks[2].Sha256 == item.Tracks[2].Sha256 && verified.SequenceEqual(File.ReadAllBytes(FileAt(2))),
+            "a later retry lost the longest duration or the checksum");
+        var committed = File.ReadAllBytes(manifest);
+        last.Load();
+        Check(last.Session(item.Id)!.Events.Count == 1 && committed.SequenceEqual(File.ReadAllBytes(manifest)),
+            "reopening the repaired archive ran recovery again");
+    }
+
     private static void InvalidData(string root)
     {
         var dir = LibrarySwiftFixture.Create(root);
@@ -201,6 +266,7 @@ public static class LibraryTests
         {
             SwiftCompatibility(Path.Combine(scratch, "Swift"));
             Recovery(Path.Combine(scratch, "Crash"));
+            DelayedWaves(Path.Combine(scratch, "Delayed"));
             InvalidData(Path.Combine(scratch, "Invalid"));
             await CopyTests(scratch);
             await LibraryMcpTests.Run(scratch);

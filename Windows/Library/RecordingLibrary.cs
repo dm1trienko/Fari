@@ -166,14 +166,16 @@ public sealed partial class RecordingLibrary : IDisposable
                     var item = ReadEntry(location.Path, location.Id);
                     if (preview && !item.Session.Finished) continue;
                     string lockPath = Path.Combine(location.Path, SessionLock);
-                    using var claim = !item.Session.Finished || IsFile(lockPath)
+                    bool retry = !preview && !location.Trash && NeedsWaveRetry(item.Session);
+                    using var claim = !item.Session.Finished || retry || IsFile(lockPath)
                         ? preview ? OpenRead(lockPath) : Lease(location.Path)
                         : null;
-                    if (!item.Session.Finished)
+                    if (!item.Session.Finished || retry)
                     {
                         if (location.Trash) throw new InvalidDataException("Незавершенная запись в корзине.");
                         item = ReadEntry(location.Path, location.Id);
                         if (!item.Session.Finished) { item = Recover(item); recovered++; }
+                        else if (retry && RetryWaves(item) is { } updated) { item = updated; recovered++; }
                     }
                     if (!preview) InspectTracks(item);
                     (location.Trash ? trash : active).Add(location.Id, item);
