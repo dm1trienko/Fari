@@ -55,6 +55,29 @@ public static class RecordingTranscript
     internal static RecorderPhrase[] Ordered(RecorderSession recording) =>
         recording.Phrases.Where(p => !string.IsNullOrWhiteSpace(p.Text)).OrderBy(p => p.Start).ToArray();
 
+    private static string Title(RecorderSession recording) =>
+        string.IsNullOrWhiteSpace(recording.Title) ? "Запись" : recording.Title.Trim().ReplaceLineEndings(" ");
+
+    private static string SourceName(IReadOnlyDictionary<Guid, string> names, Guid id)
+    {
+        var name = names.GetValueOrDefault(id)?.Trim().ReplaceLineEndings(" ");
+        return string.IsNullOrEmpty(name) ? "Звук" : name;
+    }
+
+    internal static RecorderPhrase[] Captions(RecorderSession recording)
+    {
+        var phrases = Ordered(recording);
+        bool multiple = phrases.Any(p => p.SourceId != phrases[0].SourceId || p.Speaker != phrases[0].Speaker);
+        var names = recording.Tracks.ToDictionary(t => t.Id, t => t.Source.Name);
+        string Prefix(RecorderPhrase p)
+        {
+            if (!multiple) return "";
+            string speaker = p.Speaker is int n ? " · Голос " + n.ToString(CultureInfo.InvariantCulture) : "";
+            return SourceName(names, p.SourceId) + speaker + ". ";
+        }
+        return phrases.Select(p => p with { Text = Prefix(p) + p.Text.Trim(), Speaker = null }).ToArray();
+    }
+
     public static string Text(RecorderSession recording, bool timed = false) => Format(recording, timed, false);
     public static string Markdown(RecorderSession recording) => Format(recording, true, true);
 
@@ -67,7 +90,7 @@ public static class RecordingTranscript
         return Encoding.UTF8.GetString(RecorderCodec.Serialize(new
         {
             version = 1, recordingID = recording.Id,
-            recording.Title, recording.Date, recording.Model, recording.Duration,
+            title = Title(recording), recording.Date, recording.Model, recording.Duration,
             tracks = recording.Tracks.Where(t => used.Contains(t.Id)).Select(t => new { t.Id, t.Source.Name }),
             phrases = phrases.Select(p => new { p.Id, sourceID = p.SourceId, p.Start, p.End, p.Text, p.Speaker })
         }));
@@ -103,7 +126,7 @@ public static class RecordingTranscript
         if (markdown)
         {
             result.Append("# ");
-            AppendMarkdown(result, recording.Title.Trim().ReplaceLineEndings(" "));
+            AppendMarkdown(result, Title(recording));
             result.Append("\n\n");
         }
         bool multiple = order.Count > 1;
@@ -114,8 +137,7 @@ public static class RecordingTranscript
             {
                 var voice = order[i];
                 var label = voices[voice];
-                var name = names.GetValueOrDefault(voice.SourceId)?.Trim().ReplaceLineEndings(" ");
-                if (string.IsNullOrEmpty(name)) name = "Звук";
+                var name = SourceName(names, voice.SourceId);
                 if (i > 0) result.Append(markdown ? "  \n" : "\n");
                 if (markdown)
                 {

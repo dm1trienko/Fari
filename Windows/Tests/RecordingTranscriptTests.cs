@@ -28,6 +28,12 @@ internal static class RecordingTranscriptTests
             "single voice, repeated words, no source metadata");
         Check(RecordingTranscript.Markdown(recording) == $"# План\n\n[00:01]({recording.Link(1)}) да да",
             "single voice Markdown");
+        foreach (var format in new[] { FileExportFormat.Srt, FileExportFormat.Vtt })
+        {
+            string subtitles = HistoryPage.RenderTranscript(recording, format);
+            Check(!subtitles.Contains(mic.Source.Name) && !subtitles.Contains("Голос") &&
+                subtitles.Split("\nда\n").Length == 3, "single voice captions omit repeated labels, retain repeated words");
+        }
 
         recording.Phrases =
         [
@@ -128,7 +134,7 @@ internal static class RecordingTranscriptTests
         }
         var subtitles = RecordingTranscript.Excerpt(source, 10, 20, selected, subtitles: true);
         string srt = HistoryPage.RenderTranscript(subtitles, FileExportFormat.Srt);
-        Check(srt.StartsWith("1\n00:00:00,000 --> 00:00:01,000\nСистемный микрофон. начало") &&
+        Check(srt.StartsWith("1\n00:00:00,000 --> 00:00:01,000\nначало") && !srt.Contains(mic.Source.Name) &&
             srt.Contains("2\n00:00:00,000 --> 00:00:00,001\n") &&
             srt.Contains("3\n00:00:06,000 --> 00:00:10,000\n") &&
             srt.Contains("4\n00:00:09,999 --> 00:00:10,000\n") && !srt.Contains("скрытая"),

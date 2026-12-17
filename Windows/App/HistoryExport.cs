@@ -82,8 +82,7 @@ internal sealed partial class HistoryPage
             FileExportFormat.Srt or FileExportFormat.Vtt => FileFormats.Render(new FileTranscript
             {
                 Phase=FilePhase.Done, InQueue=false,
-                Phrases=RecordingTranscript.Ordered(recording).Select(p=>p with
-                { Text=recording.SpeakerName(p)+". "+p.Text, Speaker=null }).ToArray()
+                Phrases=RecordingTranscript.Captions(recording)
             },format),
             _ => throw new ArgumentOutOfRangeException(nameof(format))
         };
